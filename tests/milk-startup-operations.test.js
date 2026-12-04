@@ -469,6 +469,14 @@ describe('4. Subscription Capacity Validation & Safety of Existing Orders', () =
     const [y, m, d] = startYMD.split('-').map(Number);
     const day15Dt = new Date(Date.UTC(y, m - 1, d + 14));
     const day15YMD = day15Dt.toISOString().slice(0, 10);
+    const day30YMD = new Date(Date.UTC(y, m - 1, d + 29)).toISOString().slice(0, 10);
+
+    // Earlier capacity tests override dates within this month. Clear their
+    // scenario-specific overrides so this test checks Day 15 in isolation.
+    await pool.query(
+      'DELETE FROM milk_daily_capacity_overrides WHERE delivery_date BETWEEN $1::date AND $2::date',
+      [startYMD, day30YMD]
+    );
 
     // Day 15 has an override of 0.0 Litres
     await app.inject({
@@ -989,19 +997,15 @@ describe('7. Frontend File Synchronization & Cloudflare Mirror Parity', () => {
     assert.equal(statRoot.size, statFrontend.size);
   });
 
-  it('verifies storefront only exposes Pure Fresh Milk and hides other product categories', () => {
+  it('verifies the storefront exposes published categories without using fallback inventory', () => {
     const indexHtml = fs.readFileSync('frontend/index.html', 'utf8');
     const scriptJs = fs.readFileSync('frontend/js/script.js', 'utf8');
-
-    // Navigation exposes Fresh Milk
-    assert.match(indexHtml, /data-category-nav="Fresh Milk"/);
-    // Old categories are removed from navigation
-    for (const cat of ['Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles']) {
-      assert.doesNotMatch(indexHtml, new RegExp(`data-category-nav="${cat}"`));
+    for (const cat of ['All', 'Fresh Milk', 'Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles']) {
+      assert.match(indexHtml, new RegExp('data-category-nav="' + cat + '"'));
     }
-
-    // script.js enforces milk-only catalog
-    assert.match(scriptJs, /MILK_ONLY_STOREFRONT = true/);
+    assert.doesNotMatch(scriptJs, /MILK_ONLY_STOREFRONT/);
+    assert.match(scriptJs, /let products = \[\]/);
+    assert.match(scriptJs, /state\.catalogConnected = true/);
     assert.match(scriptJs, /btn-milk-buy-once/);
     assert.match(scriptJs, /btn-milk-sub/);
   });
