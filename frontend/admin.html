@@ -2472,11 +2472,11 @@
             <div class="filter-group">
               <select class="filter-select" id="productCategoryFilter" aria-label="Filter products by category">
                 <option value="all">All Categories</option>
-                <option value="dairy">Dairy &amp; Fresh</option>
-                <option value="ghee">Desi Ghee</option>
-                <option value="pickles">Artisan Pickles</option>
-                <option value="sweets">Traditional Sweets</option>
-                <option value="bakery">Bakery &amp; Snacks</option>
+                <option value="Fresh Milk">Pure Fresh Milk</option>
+                <option value="Dairy Products">Dairy Products</option>
+                <option value="Baking Essentials">Baking Essentials</option>
+                <option value="Healthy Living">Healthy Living</option>
+                <option value="Indian Pickles">Indian Pickles</option>
               </select>
             </div>
             <button type="button" class="btn-reset" id="btnResetProductFilters">Reset</button>
@@ -3152,7 +3152,7 @@
       let deliveryPendingAddressFilterActive = false;
       const productState = {
         search: '',
-        category: 'Fresh Milk',
+        category: 'all',
         products: [],
         total: 0
       };
@@ -4990,14 +4990,13 @@
           productState.products = Array.isArray(data.products) ? data.products : [];
           productState.total = data.totalProducts || productState.products.length;
 
-          // Launch dashboard: headline metrics describe milk stock only.
-          // Other products remain in the database for a future catalog rollout.
-          const milk = productState.products.filter(p => p.category === 'Fresh Milk');
+          const allProducts = productState.products;
+          const activeProducts = allProducts.filter(p => p.active !== false);
           const available = p => Number(p.available_stock ?? (Number(p.stock_quantity || 0) - Number(p.reserved_stock || 0)));
-          document.getElementById('kpiTotalProducts').textContent = String(milk.length);
-          document.getElementById('kpiLowStockCount').textContent = String(milk.filter(p => available(p) > 0 && available(p) <= Number(p.low_stock_threshold ?? 5)).length);
-          document.getElementById('kpiOutOfStockCount').textContent = String(milk.filter(p => available(p) <= 0).length);
-          document.getElementById('kpiTotalReserved').textContent = String(milk.reduce((n,p)=> n + Number(p.reserved_stock || 0), 0));
+          document.getElementById('kpiTotalProducts').textContent = String(activeProducts.length);
+          document.getElementById('kpiLowStockCount').textContent = String(activeProducts.filter(p => available(p) > 0 && available(p) <= Number(p.low_stock_threshold ?? 5)).length);
+          document.getElementById('kpiOutOfStockCount').textContent = String(activeProducts.filter(p => available(p) <= 0).length);
+          document.getElementById('kpiTotalReserved').textContent = String(allProducts.reduce((n,p)=> n + Number(p.reserved_stock || 0), 0));
 
           renderProductsTable();
         } catch (err) {
@@ -6068,7 +6067,7 @@
         }
         const prodCat = document.getElementById('productCategoryFilter');
         if (prodCat) {
-          prodCat.value = 'Fresh Milk';
+          prodCat.value = 'all';
           prodCat.addEventListener('change', () => {
             productState.category = prodCat.value;
             renderProductsTable();
@@ -6076,9 +6075,9 @@
         }
         document.getElementById('btnResetProductFilters')?.addEventListener('click', () => {
           productState.search = '';
-          productState.category = 'Fresh Milk';
+          productState.category = 'all';
           if (prodSearch) prodSearch.value = '';
-          if (prodCat) prodCat.value = 'Fresh Milk';
+          if (prodCat) prodCat.value = 'all';
           renderProductsTable();
         });
 

@@ -98,17 +98,16 @@ test('HTML/JS deployment mirrors are identical',()=>{
     assert.equal(file,mirror,path+' mirror mismatch');
   }
 });
-test('storefront exposes Pure Fresh Milk only and refund history uses real payment status',()=>{
+test('storefront exposes full multi-category catalog and refund history uses real payment status',()=>{
   const html=fs.readFileSync(new URL('../frontend/index.html',import.meta.url),'utf8');
   const js=fs.readFileSync(new URL('../frontend/js/script.js',import.meta.url),'utf8');
   const profile=fs.readFileSync(new URL('../frontend/js/profile.js',import.meta.url),'utf8');
   assert.equal((html.match(/data-category-nav="Fresh Milk"/g)||[]).length,3);
-  for(const old of ['Dairy Products','Baking Essentials','Healthy Living','Indian Pickles']){
-    assert.doesNotMatch(html,new RegExp('data-category-nav="'+old+'"'));
+  for(const cat of ['All','Fresh Milk','Dairy Products','Baking Essentials','Healthy Living','Indian Pickles']){
+    assert.match(html,new RegExp('data-category-nav="'+cat+'"'));
   }
-  assert.match(js,/MILK_ONLY_STOREFRONT = true/);
-  assert.match(js,/if \(MILK_ONLY_STOREFRONT && !isFreshMilkProduct\(p\)\) return false/);
-  assert.match(js,/Live milk availability is temporarily unavailable/);
+  assert.doesNotMatch(js,/MILK_ONLY_STOREFRONT = true/);
+  assert.match(js,/Live catalog availability is temporarily unavailable/);
   assert.match(profile,/refundStatus: typeof row.refund_status/);
   assert.match(profile,/order\.isVerifiedStoreOrder &&/);
   assert.match(profile,/\$\$\('\.refund-item-check'\)/);
@@ -121,5 +120,5 @@ test('admin navigation keeps essential operations prominent',()=>{
   }
   assert.match(html,/id="adminMoreTools"/);
   assert.match(html,/data-admin-go="demand"/);
-  assert.match(html,/category: 'Fresh Milk'/);
+  assert.match(html,/category: 'all'/);
 });

@@ -418,7 +418,7 @@ describe('4. Subscription Capacity Validation & Safety of Existing Orders', () =
   });
 
   it('ensures changing daily capacity does not alter or corrupt existing confirmed orders', async () => {
-    const safeDate = '2026-12-15';
+    const safeDate = '2027-02-15';
     // 1. Set initial capacity to 10L
     await app.inject({
       method: 'POST',
@@ -989,19 +989,17 @@ describe('7. Frontend File Synchronization & Cloudflare Mirror Parity', () => {
     assert.equal(statRoot.size, statFrontend.size);
   });
 
-  it('verifies storefront only exposes Pure Fresh Milk and hides other product categories', () => {
+  it('verifies storefront exposes full multi-category catalog with milk dual choices preserved', () => {
     const indexHtml = fs.readFileSync('frontend/index.html', 'utf8');
     const scriptJs = fs.readFileSync('frontend/js/script.js', 'utf8');
 
-    // Navigation exposes Fresh Milk
-    assert.match(indexHtml, /data-category-nav="Fresh Milk"/);
-    // Old categories are removed from navigation
-    for (const cat of ['Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles']) {
-      assert.doesNotMatch(indexHtml, new RegExp(`data-category-nav="${cat}"`));
+    // Navigation exposes all categories
+    for (const cat of ['All', 'Fresh Milk', 'Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles']) {
+      assert.match(indexHtml, new RegExp(`data-category-nav="${cat}"`));
     }
 
-    // script.js enforces milk-only catalog
-    assert.match(scriptJs, /MILK_ONLY_STOREFRONT = true/);
+    // script.js removes milk-only restriction while preserving milk Buy Once / Daily Subscription choices
+    assert.doesNotMatch(scriptJs, /MILK_ONLY_STOREFRONT = true/);
     assert.match(scriptJs, /btn-milk-buy-once/);
     assert.match(scriptJs, /btn-milk-sub/);
   });
