@@ -1,7 +1,11 @@
-// Small-startup launch catalog: only fresh milk is offered for new orders.
-const MILK_ONLY_STOREFRONT = true;
+// All categories are browsable; the API supplies only admin-active products.
 const categories = [
-  { name: 'Fresh Milk', label: 'Pure Fresh Milk', image: 'assets/milvanta-cow-milk.jpg' }
+  { name: 'All', label: 'All Products', image: '' },
+  { name: 'Fresh Milk', label: 'Pure Fresh Milk', image: 'assets/milvanta-cow-milk.jpg' },
+  { name: 'Dairy Products', label: 'Dairy Products', image: 'assets/milvanta-paneer.jpg' },
+  { name: 'Baking Essentials', label: 'Baking Essentials', image: 'assets/walnut-raagi-brownie.jpg' },
+  { name: 'Healthy Living', label: 'Healthy Living', image: 'assets/raagi-cookies.jpg' },
+  { name: 'Indian Pickles', label: 'Indian Pickles', image: 'assets/avakaya-mango-pickle.jpg' }
 ];
 
 // Rich fallback catalog with complete photography, dietary flags, and ratings
@@ -476,7 +480,7 @@ function setAuthToken(token) {
 
 // App State
 const state = {
-  selectedCategory: 'Fresh Milk',
+  selectedCategory: 'All',
   viewMode: 'grid',
   dietaryFilter: 'all',
   sortBy: 'featured',
@@ -1075,7 +1079,6 @@ async function loadCatalog() {
     
     // Merge live DB products with rich client metadata (excluding any bone-in pickles)
     const liveProducts = data.products
-      .filter((product) => isFreshMilkProduct(product))
       .map((product) => {
         const id = Number(product.id);
         const pricePaise = Number(product.price_paise);
@@ -1113,6 +1116,7 @@ async function loadCatalog() {
       const capRes = await apiRequest('/api/v1/milk-capacity/available');
       if (capRes && capRes.success) {
         liveProducts.forEach((p) => {
+          if (!isFreshMilkProduct(p)) return;
           const type = (p.name || '').toLowerCase().includes('buffalo') ? 'buffalo' : 'cow';
           const cap = capRes[type];
           if (cap) {
@@ -1132,7 +1136,7 @@ async function loadCatalog() {
     state.cart = state.cart.filter(item => allowedIds.has(Number(item.id)));
     if (state.cart.length !== oldCount) {
       saveCart();
-      state.checkoutNotice = 'Your cart now includes only milk currently sold by Milvanta.';
+      state.checkoutNotice = 'Some items were removed because they are not in the active catalog.';
     }
     window.products = products;
     $('#storeNotice')?.classList.add('hidden');
@@ -1147,6 +1151,7 @@ async function loadCatalog() {
       const capRes = await apiRequest('/api/v1/milk-capacity/available');
       if (capRes && capRes.success) {
         products.forEach((p) => {
+          if (!isFreshMilkProduct(p)) return;
           const type = (p.name || '').toLowerCase().includes('buffalo') ? 'buffalo' : 'cow';
           const cap = capRes[type];
           if (cap) {
@@ -1241,7 +1246,6 @@ function getCartItemQuantity(productId, variantSize = '') {
 function visibleProducts() {
   const term = state.searchTerm.trim().toLowerCase();
   let list = products.filter((p) => {
-    if (MILK_ONLY_STOREFRONT && !isFreshMilkProduct(p)) return false;
     const matchesCat = state.selectedCategory === 'All' || p.category === state.selectedCategory;
     const matchesDiet = state.dietaryFilter === 'all' || (state.dietaryFilter === 'veg' && p.isVeg) || (state.dietaryFilter === 'non-veg' && !p.isVeg);
     const searchString = `${p.name} ${p.shortName || ''} ${p.category} ${p.description || ''} ${(p.ingredients || []).join(' ')}`.toLowerCase();
@@ -1267,7 +1271,8 @@ function renderCategories() {
   if (!categoryRow) return;
   categoryRow.innerHTML = '';
 
-  categories.forEach((category) => {
+  const publishedCategories = new Set(products.map(product => product.category));
+  categories.filter(category => category.name === 'All' || publishedCategories.has(category.name)).forEach((category) => {
     const button = document.createElement('button');
     button.type = 'button';
     const isActive = state.selectedCategory === category.name;
@@ -1573,7 +1578,7 @@ function hasRecipe(idOrProduct) {
   return Boolean(getRecipeForProduct(idOrProduct));
 }
 
-// Render Premium Two-Product Pure Fresh Milk Showcase
+// Render all published Milvanta products in the responsive catalog
 function renderCatalog() {
   const container = $('#productCarousel');
   const dotsContainer = $('#carouselDots');
@@ -1625,8 +1630,8 @@ function renderCatalog() {
     container.innerHTML = `
       <div style="width: 100%; min-width: 320px; padding: 48px 20px; text-align: center; color: var(--text-muted); margin: 0 auto; grid-column: 1 / -1;">
         <h3 style="font-family: var(--serif); font-size: 1.6rem; color: var(--text); margin-bottom: 8px;">No items match your selection</h3>
-        <p style="font-size: 0.88rem;">Fresh morning milk is currently being prepared at the farm.</p>
-        <button class="card-add-btn" type="button" data-reset-filter style="margin-top: 14px;">View Available Milk</button>
+        <p style="font-size: 0.88rem;">Try a different category or check back soon.</p>
+        <button class="card-add-btn" type="button" data-reset-filter style="margin-top: 14px;">Browse All Products</button>
       </div>`;
     if (dotsContainer) dotsContainer.innerHTML = '';
     return;
@@ -1646,11 +1651,12 @@ function renderCatalog() {
     const features = getProductFeatures(p);
 
     const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
-    const isMilkProduct = p.category === 'Fresh Milk' || (p.name && p.name.toLowerCase().includes('milk'));
-    const isOutOfStock = p.isAvailable === false || (p.remainingLitres !== undefined && p.remainingLitres <= 0);
+    const isMilkProduct = isFreshMilkProduct(p);
+    const isOutOfStock = (Number.isFinite(Number(p.stockQuantity)) && Number(p.stockQuantity) <= 0) ||
+      (isMilkProduct && (p.isAvailable === false || (p.remainingLitres !== undefined && p.remainingLitres <= 0)));
 
     const displayBadge = isOutOfStock
-      ? 'Sold Out for Tomorrow'
+      ? (isMilkProduct ? 'Sold Out for Tomorrow' : 'Out of Stock')
       : (isMilkProduct ? 'Daily Subscription' : p.badge);
     const badgeClass = isOutOfStock
       ? 'product-card-badge is-out-of-stock'
@@ -1671,7 +1677,7 @@ function renderCatalog() {
       </div>
       <div class="card-body">
         <div class="card-header-block">
-          <span class="card-eyebrow">100% FARM FRESH · UNPROCESSED</span>
+          <span class="card-eyebrow">${isMilkProduct ? 'FARM FRESH DAILY' : escapeHtml(p.category || 'MILVANTA COLLECTION')}</span>
           <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
         </div>
         <div class="card-price-row">
@@ -1680,7 +1686,7 @@ function renderCatalog() {
             <span class="card-price-val">₹${Number(p.price).toFixed(0)}</span>
             <span class="card-size-label">/ ${escapeHtml(unitText)}</span>
           </div>
-          <span class="card-pack-pill">500 ml · 1 Litre</span>
+          <span class="card-pack-pill">${isMilkProduct ? '500 ml · 1 Litre' : escapeHtml(p.size || unitText)}</span>
         </div>
         <ul class="card-quality-list">
           ${highlightsHtml}
@@ -1689,16 +1695,18 @@ function renderCatalog() {
           <span class="capacity-dot"></span>
           <span class="capacity-text">
             ${isOutOfStock 
-              ? 'Sold Out for Tomorrow · Daily capacity filled' 
-              : 'Available for Morning Delivery · Dispatched by 7 AM'}
+              ? (isMilkProduct ? 'Sold Out for Tomorrow · Daily capacity filled' : 'Currently out of stock')
+              : (isMilkProduct ? 'Available for Morning Delivery · Dispatched by 7 AM' : 'In Stock · Available to order')}
           </span>
         </div>
         <div class="card-milk-choices">
           ${isOutOfStock ? `
-            <button type="button" class="btn-milk-choice btn-milk-disabled" disabled>Capacity Full for Tomorrow</button>
-          ` : `
+            <button type="button" class="btn-milk-choice btn-milk-disabled" disabled>${isMilkProduct ? 'Capacity Full for Tomorrow' : 'Out of Stock'}</button>
+          ` : isMilkProduct ? `
             <button type="button" class="btn-milk-choice btn-milk-buy-once" data-milk-action="onetime" data-product-id="${p.id}" aria-label="Buy ${escapeHtml(p.name)} once">Buy Once</button>
             <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="subscription" data-product-id="${p.id}" aria-label="Daily subscription for ${escapeHtml(p.name)}">Daily Subscription</button>
+          ` : `
+            <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="onetime" data-product-id="${p.id}" aria-label="View ${escapeHtml(p.name)} details">View Details</button>
           `}
         </div>
       </div>
@@ -1950,14 +1958,8 @@ function closeRecipeModal() {
 function addToCart(id, quantity = 1, variant = null) {
   const p = findProductById(id);
   if (!p) return;
-  if (MILK_ONLY_STOREFRONT && !isFreshMilkProduct(p)) {
-    state.checkoutNotice = 'Only Pure Fresh Milk is available to order right now.';
-    renderCart();
-    setCartOpen(true);
-    return;
-  }
   if (!state.catalogConnected) {
-    state.checkoutNotice = 'Live milk availability is temporarily unavailable. Please retry shortly.';
+    state.checkoutNotice = 'Live product availability is temporarily unavailable. Please retry shortly.';
     renderCart();
     setCartOpen(true);
     return;
@@ -2917,8 +2919,8 @@ function checkSubscriptionReturn() {
   const urlParams = new URLSearchParams(window.location.search);
   const catParam = urlParams.get('category');
   if (catParam) {
-    // Legacy category URLs cannot reveal hidden launch products.
-    state.selectedCategory = 'Fresh Milk';
+    // Accept only known categories. The backend still enforces the active-product flag.
+    state.selectedCategory = categories.some(category => category.name === catParam) ? catParam : 'All';
     renderCategories();
     renderCatalog();
   }
@@ -3158,20 +3160,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // View All Button
   const handleViewAllAction = () => {
-    if (state.viewMode === 'grid') {
-      state.viewMode = 'carousel';
-      state.selectedCategory = 'Fresh Milk';
-      state.dietaryFilter = 'all';
-      state.carouselIndex = 1;
-      document.querySelectorAll('.diet-filter-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.diet === 'all');
-      });
-    } else {
-      state.viewMode = 'grid';
-      state.selectedCategory = 'Fresh Milk';
-      state.searchTerm = '';
-      if ($('#searchInput')) $('#searchInput').value = '';
-    }
+    state.viewMode = 'grid';
+    state.selectedCategory = 'All';
+    state.dietaryFilter = 'all';
+    state.searchTerm = '';
+    if ($('#searchInput')) $('#searchInput').value = '';
+    document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
     renderCategories();
     renderCatalog();
   };
@@ -3512,7 +3506,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Reset filters
     if (event.target.closest('[data-reset-filter]')) {
-      state.selectedCategory = 'Fresh Milk';
+      state.selectedCategory = 'All';
       state.dietaryFilter = 'all';
       state.searchTerm = '';
       state.carouselIndex = 1;
