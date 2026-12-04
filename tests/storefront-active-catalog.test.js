@@ -163,3 +163,71 @@ describe('active-catalog storefront contract', () => {
     assert.equal(vm.runInContext("isFreshMilkProduct({id:101,category:'Fresh Milk',name:'Cow Milk'})", h.context), true);
   });
 });
+
+
+describe('catalog navigation on secondary pages', () => {
+  const navScript = fs.readFileSync(new URL('../frontend/js/catalog-nav.js', import.meta.url), 'utf8');
+  it('profile and checkout pages link to all categories, hiding unpublished ones until verified', () => {
+    for (const file of ['profile.html', 'checkout.html']) {
+      const html = fs.readFileSync(new URL('../frontend/' + file, import.meta.url), 'utf8');
+      const mirrorHtml = fs.readFileSync(new URL('../frontend/cloudflare-upload/' + file, import.meta.url), 'utf8');
+      assert.equal(html, mirrorHtml);
+      assert.match(html, /js\/catalog-nav\.js/);
+      for (const cat of ['All', 'Fresh Milk', 'Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles']) {
+        assert.match(html, new RegExp('data-category-nav="' + cat + '"'));
+      }
+      assert.match(html, /data-category-nav="Dairy Products" hidden/);
+    }
+    const mirroredScript = fs.readFileSync(new URL('../frontend/cloudflare-upload/js/catalog-nav.js', import.meta.url), 'utf8');
+    assert.equal(mirroredScript, navScript);
+  });
+
+  it('unhides only backend-published category links, leaving other links hidden', async () => {
+    const names = ['All', 'Fresh Milk', 'Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles'];
+    const links = names.map(categoryNav => ({
+      dataset: { categoryNav },
+      hidden: categoryNav !== 'All'
+    }));
+    let onReady = null;
+    const ctx = vm.createContext({
+      document: {
+        readyState: 'loading',
+        querySelectorAll: () => links,
+        addEventListener: (name, fn) => { if (name === 'DOMContentLoaded') onReady = fn; }
+      },
+      window: { MILVANTA_API_URL: 'http://127.0.0.1:10000' },
+      fetch: async () => ({ ok: true, json: async () => ({
+        products: [{ category: 'Dairy Products' }, { category: 'Healthy Living' }]
+      }) })
+    });
+    vm.runInContext(navScript, ctx);
+    assert.equal(typeof onReady, 'function');
+    await onReady();
+    assert.equal(links.find(l => l.dataset.categoryNav === 'All').hidden, false);
+    assert.equal(links.find(l => l.dataset.categoryNav === 'Dairy Products').hidden, false);
+    assert.equal(links.find(l => l.dataset.categoryNav === 'Healthy Living').hidden, false);
+    assert.equal(links.find(l => l.dataset.categoryNav === 'Fresh Milk').hidden, true);
+    assert.equal(links.find(l => l.dataset.categoryNav === 'Indian Pickles').hidden, true);
+  });
+
+  it('does not expose unverified category links when the API fails', async () => {
+    const links = [
+      { dataset: { categoryNav: 'All' }, hidden: false },
+      { dataset: { categoryNav: 'Indian Pickles' }, hidden: true }
+    ];
+    let onReady = null;
+    const ctx = vm.createContext({
+      document: {
+        readyState: 'loading',
+        querySelectorAll: () => links,
+        addEventListener: (name, fn) => { if (name === 'DOMContentLoaded') onReady = fn; }
+      },
+      window: { MILVANTA_API_URL: 'http://127.0.0.1:10000' },
+      fetch: async () => { throw new Error('Service unavailable'); }
+    });
+    vm.runInContext(navScript, ctx);
+    await onReady();
+    assert.equal(links[0].hidden, false);
+    assert.equal(links[1].hidden, true);
+  });
+});
