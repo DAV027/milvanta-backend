@@ -73,6 +73,7 @@ jobs:
           node --check src/server.js
           node --check frontend/js/script.js
           node --check tests/storefront-active-catalog.test.js
+          node --check frontend/js/catalog-nav.js
           node --check frontend/js/profile.js
           node --check tests/milk-launch-order-refund-status.test.js
           node --check tests/admin-login-dashboard-client.test.js
