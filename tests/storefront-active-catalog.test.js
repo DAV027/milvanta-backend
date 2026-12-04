@@ -1,0 +1,165 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+// No production network or credentials: run the actual storefront script in a
+// minimal DOM environment with simulated active catalog and milk capacity APIs.
+const storefront = fs.readFileSync(new URL('../frontend/js/script.js', import.meta.url), 'utf8');
+const mirror = fs.readFileSync(new URL('../frontend/cloudflare-upload/js/script.js', import.meta.url), 'utf8');
+
+class FakeElement {
+  constructor() {
+    this.children = [];
+    this.style = {};
+    this.dataset = {};
+    this.hidden = false;
+    this.textContent = '';
+    this.className = '';
+    this.classList = { add() {}, remove() {}, toggle() {} };
+  }
+  set innerHTML(value) {
+    this._html = value;
+    this.children = [];
+  }
+  get innerHTML() { return this._html || ''; }
+  append(child) { this.children.push(child); }
+  querySelectorAll() { return []; }
+  setAttribute() {}
+  addEventListener() {}
+}
+
+const items = [
+  { id: 101, name: 'Cow Milk', category: 'Fresh Milk', price_paise: 6000, selling_unit: '500 ml', image_url: 'assets/cow-live.jpg', stock_quantity: 8 },
+  { id: 506, name: 'Paneer', category: 'Dairy Products', price_paise: 40000, selling_unit: '500 g pack', image_url: 'assets/paneer-live.jpg', stock_quantity: 9 },
+  { id: 507, name: 'Pot Curd', category: 'Dairy Products', price_paise: 4900, selling_unit: '200 g pot', image_url: 'assets/curd-live.jpg', stock_quantity: 0 }
+];
+
+function harness({ offline = false, capacityOk = true, savedCart = [] } = {}) {
+  const state = { offline, capacityOk };
+  const storage = new Map([['milvanta-cart', JSON.stringify(savedCart)]]);
+  const localStorage = {
+    getItem: key => storage.get(key) || null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: key => storage.delete(key)
+  };
+  const elements = new Map();
+  for (const name of ['#categoryRow', '#productCarousel', '#carouselWrapper', '#sectionTitle', '#sectionSubtitle']) {
+    elements.set(name, new FakeElement());
+  }
+  const navigation = ['All', 'Fresh Milk', 'Dairy Products', 'Baking Essentials', 'Healthy Living', 'Indian Pickles']
+    .map(categoryNav => {
+      const node = new FakeElement();
+      node.dataset.categoryNav = categoryNav;
+      return node;
+    });
+
+  const document = {
+    querySelector: selector => elements.get(selector) || null,
+    querySelectorAll: selector => selector === '[data-category-nav]' ? navigation : [],
+    createElement: () => new FakeElement(),
+    addEventListener() {}
+  };
+  const context = vm.createContext({
+    document,
+    window: { MILVANTA_API_URL: 'http://127.0.0.1:10000', innerWidth: 1024 },
+    localStorage,
+    sessionStorage: localStorage,
+    fetch: async url => {
+      if (state.offline) throw new Error('Failed to fetch');
+      const path = String(url);
+      if (path.endsWith('/api/v1/products')) {
+        return { ok: true, status: 200, json: async () => ({ products: items }) };
+      }
+      if (path.includes('/api/v1/milk-capacity/available')) {
+        if (!state.capacityOk) throw new Error('Failed to fetch');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            cow: { isAvailable: true, isConfirmed: true, remainingLitres: 40 },
+            buffalo: { isAvailable: false, isConfirmed: true, remainingLitres: 0 }
+          })
+        };
+      }
+      throw new Error('Unexpected test URL: ' + path);
+    },
+    AbortController,
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout, clearTimeout,
+    URLSearchParams
+  });
+
+  vm.runInContext(storefront, context, { filename: 'frontend/js/script.js' });
+  return { context, state, navigation, elements, storage, load: () => vm.runInContext('loadCatalog()', context) };
+}
+
+describe('active-catalog storefront contract', () => {
+  it('Cloudflare and canonical JavaScript remain byte-identical', () => {
+    assert.equal(mirror, storefront);
+  });
+
+  it('never exposes local fallback products while the live API is unresolved', () => {
+    const h = harness();
+    assert.equal(h.context.window.products.length, 0);
+    assert.equal(vm.runInContext('state.catalogConnected', h.context), false);
+  });
+
+  it('shows only API-published products, with admin image updates, categories and stock rules', async () => {
+    const h = harness();
+    await h.load();
+    assert.deepEqual(Array.from(h.context.window.products.map(p => p.id)), [101, 506, 507]);
+    const paneer = h.context.window.products.find(p => p.id === 506);
+    assert.equal(paneer.image, 'assets/paneer-live.jpg');
+    assert.equal(paneer.isAvailable, undefined, 'Non-milk products are not subject to milk capacity');
+    assert.equal(vm.runInContext('state.catalogConnected', h.context), true);
+
+    const cats = h.elements.get('#categoryRow').children;
+    assert.deepEqual(cats.map(x => x.textContent).filter(Boolean), [], 'Buttons use content markup');
+    assert.equal(cats.length, 3, 'All Products, Milk, and Dairy are available');
+    assert.equal(h.navigation.find(x => x.dataset.categoryNav === 'Indian Pickles').hidden, true);
+    assert.equal(h.navigation.find(x => x.dataset.categoryNav === 'Dairy Products').hidden, false);
+
+    const cards = h.elements.get('#productCarousel').children;
+    assert.equal(cards.length, 3);
+    assert.match(cards[1].innerHTML, /View Details/);
+    assert.match(cards[1].innerHTML, /assets\/paneer-live\.jpg/);
+    assert.match(cards[2].innerHTML, /Out of Stock/);
+    assert.match(cards[0].innerHTML, /Daily Subscription/);
+  });
+
+  it('preserves the cart across an API outage, and prevents offline orders', async () => {
+    const h = harness({ savedCart: [{ id: 506, quantity: 2 }] });
+    assert.equal(vm.runInContext('state.cart.length', h.context), 1);
+    await h.load();
+    assert.equal(vm.runInContext('state.cart.length', h.context), 1);
+    h.state.offline = true;
+    await h.load();
+    assert.equal(h.context.window.products.length, 0);
+    assert.equal(vm.runInContext('state.cart.length', h.context), 1, 'Do not delete cart while offline');
+    assert.equal(JSON.parse(h.storage.get('milvanta-cart')).length, 1);
+    vm.runInContext('addToCart(506, 1)', h.context);
+    assert.equal(vm.runInContext('state.cart.length', h.context), 1);
+    assert.equal(h.elements.get('#productCarousel').children.length, 0);
+    assert.match(h.elements.get('#productCarousel').innerHTML, /Products temporarily unavailable/);
+  });
+
+  it('fails closed for milk when the capacity endpoint is unavailable but keeps non-milk saleable', async () => {
+    const h = harness({ capacityOk: false });
+    await h.load();
+    const milk = h.context.window.products.find(p => p.id === 101);
+    const paneer = h.context.window.products.find(p => p.id === 506);
+    assert.equal(milk.isAvailable, false);
+    assert.equal(paneer.isAvailable, undefined);
+    const cards = h.elements.get('#productCarousel').children;
+    assert.match(cards[0].innerHTML, /Capacity Full for Tomorrow/);
+    assert.match(cards[1].innerHTML, /View Details/);
+  });
+
+  it('identifies milk by category, not a coincidental SKU ID', () => {
+    const h = harness();
+    assert.equal(vm.runInContext("isFreshMilkProduct({id:101,category:'Indian Pickles',name:'Cow Milk Pickle'})", h.context), false);
+    assert.equal(vm.runInContext("isFreshMilkProduct({id:101,category:'Fresh Milk',name:'Cow Milk'})", h.context), true);
+  });
+});
