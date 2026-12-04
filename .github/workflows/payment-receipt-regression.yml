@@ -72,6 +72,8 @@ jobs:
           node --check tests/email-receipt-amount-validation.test.js
           node --check src/server.js
           node --check frontend/js/script.js
+          node --check tests/storefront-active-catalog.test.js
+          node --check frontend/js/catalog-nav.js
           node --check frontend/js/profile.js
           node --check tests/milk-launch-order-refund-status.test.js
           node --check tests/admin-login-dashboard-client.test.js
@@ -95,6 +97,8 @@ jobs:
           node --check src/services/milkCapacityService.js
           node --check src/services/subscriptionService.js
           node --check tests/milk-startup-operations.test.js
+      - name: Test storefront active-catalog behavior (mock API/DOM, no production calls)
+        run: node --test tests/storefront-active-catalog.test.js
       - name: Test email outbox, Razorpay error handling and safe diagnostics (no credentials or database)
         run: node --test tests/branded-email-templates.test.js tests/order-email-subscription-gateway-regression.test.js tests/razorpay-readonly-diagnostic.test.js tests/razorpay-subscription-400-diagnostics.test.js tests/razorpay-existing-test-plan-diagnostic.test.js tests/razorpay-subscription-test-probe.test.js tests/razorpay-webhook-contract-audit.test.js tests/delivery-cron-policy.test.js tests/delivery-cron-cloudflare-worker.test.js tests/admin-login-dashboard-client.test.js
 
@@ -417,3 +421,42 @@ jobs:
           node --input-type=module -e "import {testDbConfig,assertTestDatabaseConfigured} from './tests/helpers/testDbGuard.js';assertTestDatabaseConfigured();if(process.env.NODE_ENV!=='test'||testDbConfig.dbName!=='milvanta_test'||!['127.0.0.1','localhost'].includes(testDbConfig.hostname))process.exit(1)"
       - name: Test customer refunds, milk category launch, and admin parity
         run: node --test --test-concurrency=1 tests/milk-launch-order-refund-status.test.js tests/milk-startup-operations.test.js
+
+
+  storefront-cloudflare-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out storefront source
+        uses: actions/checkout@v4
+      - name: Generate fresh deploy archives from Cloudflare-upload directory
+        run: python3 scripts/build-cloudflare-zip.py
+      - name: Verify packaged storefront contains full-catalog safety fixes
+        run: |
+          python3 - <<'PY'
+          import zipfile, pathlib
+          archive = pathlib.Path('frontend/milvanta-cloudflare-upload.zip')
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              assert bad is None, f'Corrupt archive member: {bad}'
+              html = z.read('index.html').decode('utf-8')
+              js = z.read('js/script.js').decode('utf-8')
+              css = z.read('css/storefront.css').decode('utf-8')
+              assert 'data-category-nav="Dairy Products"' in html
+              assert 'data-category-nav="Indian Pickles"' in html
+              assert 'let products = []' in js
+              assert 'const richProductCatalog = [' in js
+              assert 'MILK_ONLY_STOREFRONT' not in js
+              assert '[data-category-nav][hidden]' in css
+              assert 'id="categoryRow"' in html
+          assert archive.stat().st_size > 1_000_000
+          assert archive.read_bytes() == pathlib.Path('milvanta-cloudflare-upload.zip').read_bytes()
+          print('Validated full-catalog Cloudflare ZIP:', archive)
+          PY
+      - name: Publish deploy-ready Cloudflare ZIP for review (no deployment)
+        uses: actions/upload-artifact@v4
+        with:
+          name: milvanta-cloudflare-verified-fullcatalog
+          path: frontend/milvanta-cloudflare-upload.zip
+          if-no-files-found: error
+          retention-days: 7

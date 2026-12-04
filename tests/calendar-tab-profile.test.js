@@ -246,10 +246,10 @@ describe('Milvanta Dedicated Delivery Calendar Tab Suite', () => {
       }
     });
 
-    it('Regression 1b: Empty state links to verified Milvanta milk storefront section (index.html#products)', () => {
+    it('Regression 1b: Empty state links to the full Milvanta catalog section (index.html#products)', () => {
       assert.ok(profileJsPrimary.includes('href="index.html#products"'));
       assert.ok(indexHtmlPrimary.includes('<section class="featured-section" id="products">'));
-      assert.ok(scriptJsPrimary.includes("selectedCategory: 'Fresh Milk'"));
+      assert.ok(scriptJsPrimary.includes("selectedCategory: 'All'"));
     });
 
     it('Regression 2: Handles multiple subscriptions with independent tomorrow statuses without conflation', () => {
