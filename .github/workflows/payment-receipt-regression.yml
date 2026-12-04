@@ -72,6 +72,7 @@ jobs:
           node --check tests/email-receipt-amount-validation.test.js
           node --check src/server.js
           node --check frontend/js/script.js
+          node --check tests/storefront-active-catalog.test.js
           node --check frontend/js/profile.js
           node --check tests/milk-launch-order-refund-status.test.js
           node --check tests/admin-login-dashboard-client.test.js
@@ -95,6 +96,8 @@ jobs:
           node --check src/services/milkCapacityService.js
           node --check src/services/subscriptionService.js
           node --check tests/milk-startup-operations.test.js
+      - name: Test storefront active-catalog behavior (mock API/DOM, no production calls)
+        run: node --test tests/storefront-active-catalog.test.js
       - name: Test email outbox, Razorpay error handling and safe diagnostics (no credentials or database)
         run: node --test tests/branded-email-templates.test.js tests/order-email-subscription-gateway-regression.test.js tests/razorpay-readonly-diagnostic.test.js tests/razorpay-subscription-400-diagnostics.test.js tests/razorpay-existing-test-plan-diagnostic.test.js tests/razorpay-subscription-test-probe.test.js tests/razorpay-webhook-contract-audit.test.js tests/delivery-cron-policy.test.js tests/delivery-cron-cloudflare-worker.test.js tests/admin-login-dashboard-client.test.js
 
