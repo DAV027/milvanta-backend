@@ -5206,12 +5206,15 @@ app.get('/api/v1/admin/milk-capacity', { preHandler: app.requireAdmin }, async (
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const { date } = request.query || {};
   const capacity = await getMilkCapacity(pool, date);
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  reply.header('Pragma', 'no-cache');
   return reply.send({ success: true, capacity });
 });
 
 app.post('/api/v1/admin/milk-capacity/defaults', { preHandler: app.requireAdmin }, async (request, reply) => {
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
-  const { cowLitres, buffaloLitres } = request.body || {};
+  const { cowLitres, buffaloLitres, date } = request.body || {};
+  const targetDate = date || request.query?.date;
   const adminId = request.customer?.id || null;
 
   if (cowLitres != null) {
@@ -5232,7 +5235,9 @@ app.post('/api/v1/admin/milk-capacity/defaults', { preHandler: app.requireAdmin 
       [bufVal, adminId]
     );
   }
-  const updated = await getMilkCapacity(pool);
+  const updated = await getMilkCapacity(pool, targetDate);
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  reply.header('Pragma', 'no-cache');
   return reply.send({ success: true, capacity: updated });
 });
 
@@ -5244,6 +5249,8 @@ app.post('/api/v1/admin/milk-capacity/confirm', { preHandler: app.requireAdmin }
     [adminId]
   );
   const updated = await getMilkCapacity(pool);
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  reply.header('Pragma', 'no-cache');
   return reply.send({ success: true, capacity: updated, message: 'Milk capacity baseline confirmed.' });
 });
 
@@ -5289,6 +5296,8 @@ app.post('/api/v1/admin/milk-capacity/overrides', { preHandler: app.requireAdmin
     );
   }
   const updatedCapacity = await getMilkCapacity(pool, deliveryDate);
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  reply.header('Pragma', 'no-cache');
   return reply.send({ success: true, capacity: updatedCapacity });
 });
 
@@ -5301,6 +5310,8 @@ app.delete('/api/v1/admin/milk-capacity/overrides/:id', { preHandler: app.requir
   if (!del.rows.length) return reply.code(404).send({ error: 'override_not_found' });
 
   const updatedCapacity = await getMilkCapacity(pool, del.rows[0].delivery_date);
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  reply.header('Pragma', 'no-cache');
   return reply.send({ success: true, capacity: updatedCapacity });
 });
 
@@ -5312,6 +5323,8 @@ app.get('/api/v1/milk-capacity/available', async (request, reply) => {
   const cowConfirmed = Boolean(cap.cow.isConfirmed);
   const buffaloConfirmed = Boolean(cap.buffalo.isConfirmed);
 
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  reply.header('Pragma', 'no-cache');
   return reply.send({
     success: true,
     date: cap.date,

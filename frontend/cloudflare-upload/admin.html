@@ -2520,14 +2520,40 @@
         <!-- Real Daily Milk Capacity Status Cards -->
         <div class="kpi-grid" style="margin-top: 12px; margin-bottom: 20px;">
           <div class="kpi-card" style="border-left: 4px solid var(--admin-navy);">
-            <div class="kpi-label">Cow Milk Available Capacity</div>
-            <div class="kpi-value" id="capCowAvailable">--</div>
-            <div class="kpi-sub" id="capCowSub">Committed: <strong id="capCowCommitted">--</strong> | Remaining: <strong id="capCowRemaining" style="color: #64748b;">--</strong></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div class="kpi-label">Cow Milk Available Capacity</div>
+              <span id="capCowDate" style="font-size:0.72rem; font-weight:700; color:#475569; background:#f1f5f9; padding:2px 8px; border-radius:9999px;">--</span>
+            </div>
+            <div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-top:4px;">
+              <div class="kpi-value" id="capCowAvailable">--</div>
+              <div style="font-size:0.78rem; font-weight:700; color:#334155;">Utilization: <span id="capCowUtilization">--</span></div>
+            </div>
+            <div style="height:6px; background:#e2e8f0; border-radius:9999px; overflow:hidden; margin:8px 0;">
+              <div id="capCowUtilBar" style="height:100%; width:0%; background:#0a3d66; transition:width 0.25s ease;"></div>
+            </div>
+            <div class="kpi-sub" id="capCowSub" style="line-height:1.55;">
+              Default: <strong id="capCowDefault">--</strong> · Remaining: <strong id="capCowRemaining" style="color: #64748b;">--</strong><br/>
+              One-Time: <strong id="capCowOneTime">--</strong> · Subscriptions: <strong id="capCowSubs">--</strong> · Active Holds: <strong id="capCowReservations">--</strong>
+              <span style="display:none;">Committed: <strong id="capCowCommitted">--</strong></span>
+            </div>
           </div>
           <div class="kpi-card" style="border-left: 4px solid var(--admin-purple);">
-            <div class="kpi-label">Buffalo Milk Available Capacity</div>
-            <div class="kpi-value" id="capBuffaloAvailable">--</div>
-            <div class="kpi-sub" id="capBuffaloSub">Committed: <strong id="capBuffaloCommitted">--</strong> | Remaining: <strong id="capBuffaloRemaining" style="color: #64748b;">--</strong></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div class="kpi-label">Buffalo Milk Available Capacity</div>
+              <span id="capBuffaloDate" style="font-size:0.72rem; font-weight:700; color:#475569; background:#f1f5f9; padding:2px 8px; border-radius:9999px;">--</span>
+            </div>
+            <div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-top:4px;">
+              <div class="kpi-value" id="capBuffaloAvailable">--</div>
+              <div style="font-size:0.78rem; font-weight:700; color:#334155;">Utilization: <span id="capBuffaloUtilization">--</span></div>
+            </div>
+            <div style="height:6px; background:#e2e8f0; border-radius:9999px; overflow:hidden; margin:8px 0;">
+              <div id="capBuffaloUtilBar" style="height:100%; width:0%; background:#6366f1; transition:width 0.25s ease;"></div>
+            </div>
+            <div class="kpi-sub" id="capBuffaloSub" style="line-height:1.55;">
+              Default: <strong id="capBuffaloDefault">--</strong> · Remaining: <strong id="capBuffaloRemaining" style="color: #64748b;">--</strong><br/>
+              One-Time: <strong id="capBuffaloOneTime">--</strong> · Subscriptions: <strong id="capBuffaloSubs">--</strong> · Active Holds: <strong id="capBuffaloReservations">--</strong>
+              <span style="display:none;">Committed: <strong id="capBuffaloCommitted">--</strong></span>
+            </div>
           </div>
         </div>
 
@@ -3310,10 +3336,12 @@
       const reportState = { from: '', to: getTodayYMD(), type: 'overview' };
       let capacityApiAvailable = false;
 
-      // Consolidated Reliable Auto-Refresh Manager
+      // Consolidated Reliable Auto-Refresh Manager (10s live sync + exponential backoff)
       const refreshManager = {
         timer: null,
-        secondsLeft: 30,
+        baseInterval: 10,
+        backoffSeconds: 10,
+        secondsLeft: 10,
         syncing: false,
         activeController: null,
         lastSuccessTime: null,
@@ -3330,24 +3358,26 @@
             if (syncDot) syncDot.className = 'live-dot dot-expired';
             if (syncLabel) syncLabel.textContent = 'Auth required';
           } else if (this.state === 'error') {
-            timerLabel.textContent = (activeTab === 'demand' && demandActiveSubTab !== 'products' && !capacityApiAvailable) ? 'Capacity API unavailable' : 'Backend unavailable';
+            timerLabel.textContent = (activeTab === 'demand' && demandActiveSubTab !== 'products' && !capacityApiAvailable)
+              ? 'Capacity API unavailable'
+              : ('Reconnecting (' + Math.max(1, this.secondsLeft) + 's)');
             if (syncDot) syncDot.className = 'live-dot dot-error';
-            if (syncLabel) syncLabel.textContent = (activeTab === 'demand' && demandActiveSubTab !== 'products' && !capacityApiAvailable) ? 'Capacity unavailable' : 'Click to retry';
+            if (syncLabel) syncLabel.textContent = (activeTab === 'demand' && demandActiveSubTab !== 'products' && !capacityApiAvailable) ? 'Capacity unavailable' : 'Reconnecting…';
           } else if (this.state === 'syncing') {
-            timerLabel.textContent = 'Syncing...';
+            timerLabel.textContent = 'Updating…';
             if (syncDot) syncDot.className = 'live-dot dot-syncing';
           } else if (this.state === 'paused') {
-            timerLabel.textContent = 'Auto-refresh paused';
+            timerLabel.textContent = 'Paused';
             if (syncDot) syncDot.className = 'live-dot dot-paused';
           } else if (activeTab === 'demand' && demandActiveSubTab !== 'products' && !capacityApiAvailable) {
             timerLabel.textContent = 'Capacity API unavailable';
             if (syncDot) syncDot.className = 'live-dot dot-error';
             if (syncLabel) syncLabel.textContent = 'Capacity unavailable';
           } else {
-            timerLabel.textContent = 'Auto-refresh (' + this.secondsLeft + 's)';
+            timerLabel.textContent = 'Live · ' + this.secondsLeft + 's';
             if (syncDot) syncDot.className = 'live-dot';
             if (syncLabel && this.lastSuccessTime) {
-              syncLabel.textContent = 'Synced: ' + this.lastSuccessTime;
+              syncLabel.textContent = 'Last synced: ' + this.lastSuccessTime;
             }
           }
         },
@@ -3355,23 +3385,28 @@
         start() {
           this.stop();
           this.state = 'idle';
-          this.secondsLeft = 30;
+          this.backoffSeconds = this.baseInterval;
+          this.secondsLeft = this.baseInterval;
           this.updateUI();
 
           this.timer = setInterval(async () => {
             if (document.visibilityState === 'hidden') {
-              this.state = 'paused';
-              this.updateUI();
+              if (this.state !== 'paused') {
+                this.state = 'paused';
+                this.updateUI();
+              }
               return;
             }
             if (this.state === 'expired') {
               this.stop();
               return;
             }
-            this.state = 'idle';
+            if (this.state === 'paused') {
+              this.state = 'idle';
+            }
             this.secondsLeft--;
             if (this.secondsLeft <= 0) {
-              this.secondsLeft = 30;
+              this.secondsLeft = this.state === 'error' ? this.backoffSeconds : this.baseInterval;
               await this.executeSync(false);
             }
             this.updateUI();
@@ -3409,6 +3444,7 @@
           const controller = new AbortController();
           this.activeController = controller;
           const signal = controller.signal;
+          const silent = !forced;
 
           this.syncing = true;
           this.state = 'syncing';
@@ -3422,7 +3458,7 @@
                 await loadReports(signal);
               }
             } else {
-              await loadActiveTabData(signal);
+              await loadActiveTabData(signal, silent);
             }
 
             // A replaced, aborted or signed-out refresh must not report success.
@@ -3430,14 +3466,16 @@
 
             if (activeTab === 'demand' && demandActiveSubTab !== 'products' && !capacityApiAvailable) {
               this.state = 'error';
-              this.secondsLeft = 30;
+              this.backoffSeconds = Math.min(60, Math.max(this.baseInterval, this.backoffSeconds * 2));
+              this.secondsLeft = this.backoffSeconds;
               this.updateUI();
               return;
             }
 
             this.lastSuccessTime = formatISTTimeOnly();
             this.state = 'idle';
-            this.secondsLeft = 30;
+            this.backoffSeconds = this.baseInterval;
+            this.secondsLeft = this.baseInterval;
           } catch (err) {
             if (signal.aborted || this.activeController !== controller || err.name === 'AbortError') return;
             if (err.message && (err.message.includes('Session expired') || err.message.includes('Access denied'))) {
@@ -3446,6 +3484,8 @@
             }
             console.error('Auto-refresh cycle error:', err);
             this.state = 'error';
+            this.backoffSeconds = Math.min(60, Math.max(this.baseInterval, this.backoffSeconds * 2));
+            this.secondsLeft = this.backoffSeconds;
           } finally {
             // Old concurrent refreshes may finish later; preserve the newest.
             if (this.activeController === controller) {
@@ -3604,16 +3644,16 @@
         loadActiveTabData();
       }
 
-      async function loadActiveTabData(signal) {
-        if (activeTab === 'overview') await loadOverview(signal);
-        else if (activeTab === 'deliveries') await loadDeliveries(signal);
-        else if (activeTab === 'subscriptions') await loadSubscriptions(signal);
-        else if (activeTab === 'orders') await loadOrders(signal);
-        else if (activeTab === 'refunds') await loadRefunds(signal);
-        else if (activeTab === 'customers') await loadCustomers(signal);
+      async function loadActiveTabData(signal, silent = false) {
+        if (activeTab === 'overview') await loadOverview(signal, silent);
+        else if (activeTab === 'deliveries') await loadDeliveries(signal, silent);
+        else if (activeTab === 'subscriptions') await loadSubscriptions(signal, silent);
+        else if (activeTab === 'orders') await loadOrders(signal, silent);
+        else if (activeTab === 'refunds') await loadRefunds(signal, silent);
+        else if (activeTab === 'customers') await loadCustomers(signal, silent);
         else if (activeTab === 'demand') {
-          if (demandActiveSubTab === 'products') await loadProducts(signal);
-          else await loadDemand(signal);
+          if (demandActiveSubTab === 'products') await loadProducts(signal, silent);
+          else await loadDemand(signal, silent);
         }
         else if (activeTab === 'reports') await loadReports(signal);
       }
@@ -3716,13 +3756,14 @@
       }
 
       // Deliveries loader
-      async function loadDeliveries(signal) {
+      async function loadDeliveries(signal, silent = false) {
         const tbody = document.getElementById('deliveriesTableBody');
         const warningsBanner = document.getElementById('deliveryWarningsBanner');
-        empty(tbody);
-        empty(warningsBanner);
-
-        tbody.appendChild(el('tr', {}, [el('td', { colSpan: '8', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading daily deliveries...' })]));
+        if (!silent) {
+          empty(tbody);
+          empty(warningsBanner);
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: '8', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading daily deliveries...' })]));
+        }
 
         const params = new URLSearchParams({
           date: deliveryState.date,
@@ -3740,6 +3781,7 @@
 
           deliveryState.total = data.total || 0;
           empty(tbody);
+          empty(warningsBanner);
 
           // Update delivery summary metrics
           let deliveries = data.deliveries || [];
@@ -3922,10 +3964,12 @@
       }
 
       // Subscriptions loader
-      async function loadSubscriptions(signal) {
+      async function loadSubscriptions(signal, silent = false) {
         const tbody = document.getElementById('subscriptionsTableBody');
-        empty(tbody);
-        tbody.appendChild(el('tr', {}, [el('td', { colSpan: '11', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading milk subscriptions...' })]));
+        if (!silent) {
+          empty(tbody);
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: '11', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading milk subscriptions...' })]));
+        }
 
         const params = new URLSearchParams({
           limit: subState.limit,
@@ -4154,10 +4198,12 @@
       }
 
       // Orders loader
-      async function loadOrders(signal) {
+      async function loadOrders(signal, silent = false) {
         const tbody = document.getElementById('ordersTableBody');
-        empty(tbody);
-        tbody.appendChild(el('tr', {}, [el('td', { colSpan: '8', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading orders...' })]));
+        if (!silent) {
+          empty(tbody);
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: '8', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading orders...' })]));
+        }
 
         const params = new URLSearchParams({
           limit: orderState.limit,
@@ -4422,10 +4468,12 @@
       }
 
       // Refunds loader
-      async function loadRefunds(signal) {
+      async function loadRefunds(signal, silent = false) {
         const tbody = document.getElementById('refundsTableBody');
-        empty(tbody);
-        showRefundTableMessage(tbody, 'Loading refund requests...');
+        if (!silent) {
+          empty(tbody);
+          showRefundTableMessage(tbody, 'Loading refund requests...');
+        }
 
         const params = new URLSearchParams({
           limit: 50,
@@ -4491,10 +4539,12 @@
       }
 
       // Customers loader
-      async function loadCustomers(signal) {
+      async function loadCustomers(signal, silent = false) {
         const tbody = document.getElementById('customersTableBody');
-        empty(tbody);
-        tbody.appendChild(el('tr', {}, [el('td', { colSpan: '7', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading customers...' })]));
+        if (!silent) {
+          empty(tbody);
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: '7', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading customers...' })]));
+        }
 
         const params = new URLSearchParams({
           limit: customerState.limit,
@@ -4822,44 +4872,94 @@
           capFeedback.style.display = 'none';
         }
 
-        const cowAvail = cap.cow ? Number(cap.cow.total || 0) : 0;
-        const cowComm = cap.cow ? Number(cap.cow.committedTotal || 0) : 0;
-        const cowRem = cap.cow ? Number(cap.cow.remaining || 0) : 0;
-        const bufAvail = cap.buffalo ? Number(cap.buffalo.total || 0) : 0;
-        const bufComm = cap.buffalo ? Number(cap.buffalo.committedTotal || 0) : 0;
-        const bufRem = cap.buffalo ? Number(cap.buffalo.remaining || 0) : 0;
+        const targetDate = cap.date || demandState.date || '--';
+        const cowAvail = cap.cow ? Number(cap.cow.total ?? cap.cow.availableLitres ?? 0) : 0;
+        const cowDefault = cap.cow && cap.cow.defaultLitres != null ? Number(cap.cow.defaultLitres) : cowAvail;
+        const cowOneTime = cap.cow ? Number(cap.cow.paidOneTimeLitres ?? cap.cow.oneTimeLitres ?? 0) : 0;
+        const cowSubs = cap.cow ? Number(cap.cow.activeSubscriptionLitres ?? cap.cow.subscriptionLitres ?? 0) : 0;
+        const cowRes = cap.cow ? Number(cap.cow.activeReservationLitres ?? 0) : 0;
+        const cowComm = cap.cow ? Number(cap.cow.committedTotal ?? cap.cow.totalCommittedLitres ?? 0) : 0;
+        const cowRem = cap.cow ? Number(cap.cow.remaining ?? cap.cow.remainingLitres ?? 0) : 0;
+        const cowUtil = cap.cow && cap.cow.utilizationPercent != null
+          ? Number(cap.cow.utilizationPercent)
+          : (cowAvail > 0 ? Math.min(100, Number(((cowComm / cowAvail) * 100).toFixed(1))) : 0);
 
+        const bufAvail = cap.buffalo ? Number(cap.buffalo.total ?? cap.buffalo.availableLitres ?? 0) : 0;
+        const bufDefault = cap.buffalo && cap.buffalo.defaultLitres != null ? Number(cap.buffalo.defaultLitres) : bufAvail;
+        const bufOneTime = cap.buffalo ? Number(cap.buffalo.paidOneTimeLitres ?? cap.buffalo.oneTimeLitres ?? 0) : 0;
+        const bufSubs = cap.buffalo ? Number(cap.buffalo.activeSubscriptionLitres ?? cap.buffalo.subscriptionLitres ?? 0) : 0;
+        const bufRes = cap.buffalo ? Number(cap.buffalo.activeReservationLitres ?? 0) : 0;
+        const bufComm = cap.buffalo ? Number(cap.buffalo.committedTotal ?? cap.buffalo.totalCommittedLitres ?? 0) : 0;
+        const bufRem = cap.buffalo ? Number(cap.buffalo.remaining ?? cap.buffalo.remainingLitres ?? 0) : 0;
+        const bufUtil = cap.buffalo && cap.buffalo.utilizationPercent != null
+          ? Number(cap.buffalo.utilizationPercent)
+          : (bufAvail > 0 ? Math.min(100, Number(((bufComm / bufAvail) * 100).toFixed(1))) : 0);
+
+        const elCowDate = document.getElementById('capCowDate');
+        if (elCowDate) elCowDate.textContent = targetDate;
+        const elCowDefault = document.getElementById('capCowDefault');
+        if (elCowDefault) elCowDefault.textContent = cowDefault.toFixed(2) + ' L';
         const elCowAvail = document.getElementById('capCowAvailable');
         if (elCowAvail) elCowAvail.textContent = cowAvail.toFixed(2) + ' L';
         const elCowComm = document.getElementById('capCowCommitted');
         if (elCowComm) elCowComm.textContent = cowComm.toFixed(2) + ' L';
+        const elCowOneTime = document.getElementById('capCowOneTime');
+        if (elCowOneTime) elCowOneTime.textContent = cowOneTime.toFixed(2) + ' L';
+        const elCowSubs = document.getElementById('capCowSubs');
+        if (elCowSubs) elCowSubs.textContent = cowSubs.toFixed(2) + ' L';
+        const elCowRes = document.getElementById('capCowReservations');
+        if (elCowRes) elCowRes.textContent = cowRes.toFixed(2) + ' L';
+        const elCowUtil = document.getElementById('capCowUtilization');
+        if (elCowUtil) elCowUtil.textContent = cowUtil.toFixed(1) + '%';
+        const elCowBar = document.getElementById('capCowUtilBar');
+        if (elCowBar) {
+          elCowBar.style.width = Math.min(100, cowUtil) + '%';
+          elCowBar.style.background = cowUtil >= 95 ? '#dc2626' : (cowUtil >= 75 ? '#d97706' : '#0a3d66');
+        }
         const elCowRem = document.getElementById('capCowRemaining');
         if (elCowRem) {
           elCowRem.textContent = cowRem.toFixed(2) + ' L';
           elCowRem.style.color = cowRem <= 0 ? '#dc2626' : (cowRem < 15 ? '#d97706' : '#16a34a');
         }
 
+        const elBufDate = document.getElementById('capBuffaloDate');
+        if (elBufDate) elBufDate.textContent = targetDate;
+        const elBufDefault = document.getElementById('capBuffaloDefault');
+        if (elBufDefault) elBufDefault.textContent = bufDefault.toFixed(2) + ' L';
         const elBufAvail = document.getElementById('capBuffaloAvailable');
         if (elBufAvail) elBufAvail.textContent = bufAvail.toFixed(2) + ' L';
         const elBufComm = document.getElementById('capBuffaloCommitted');
         if (elBufComm) elBufComm.textContent = bufComm.toFixed(2) + ' L';
+        const elBufOneTime = document.getElementById('capBuffaloOneTime');
+        if (elBufOneTime) elBufOneTime.textContent = bufOneTime.toFixed(2) + ' L';
+        const elBufSubs = document.getElementById('capBuffaloSubs');
+        if (elBufSubs) elBufSubs.textContent = bufSubs.toFixed(2) + ' L';
+        const elBufRes = document.getElementById('capBuffaloReservations');
+        if (elBufRes) elBufRes.textContent = bufRes.toFixed(2) + ' L';
+        const elBufUtil = document.getElementById('capBuffaloUtilization');
+        if (elBufUtil) elBufUtil.textContent = bufUtil.toFixed(1) + '%';
+        const elBufBar = document.getElementById('capBuffaloUtilBar');
+        if (elBufBar) {
+          elBufBar.style.width = Math.min(100, bufUtil) + '%';
+          elBufBar.style.background = bufUtil >= 95 ? '#dc2626' : (bufUtil >= 75 ? '#d97706' : '#6366f1');
+        }
         const elBufRem = document.getElementById('capBuffaloRemaining');
         if (elBufRem) {
           elBufRem.textContent = bufRem.toFixed(2) + ' L';
-          elBufRem.style.color = bufRem <= 0 ? '#dc2626' : (bufRem < 15 ? '#d97706' : '#16a34a');
+          elBufRem.style.color = bufRem <= 0 ? '#dc2626' : (bufRem < 5 ? '#d97706' : '#16a34a');
         }
 
         const inputCow = document.getElementById('inputCowCapacity');
         if (inputCow) {
           inputCow.disabled = false;
           inputCow.placeholder = '100.00';
-          if (!inputCow.matches(':focus')) inputCow.value = cowAvail;
+          if (!inputCow.matches(':focus') && inputCow.dataset.dirty !== 'true') inputCow.value = cowAvail;
         }
         const inputBuf = document.getElementById('inputBuffaloCapacity');
         if (inputBuf) {
           inputBuf.disabled = false;
-          inputBuf.placeholder = '80.00';
-          if (!inputBuf.matches(':focus')) inputBuf.value = bufAvail;
+          inputBuf.placeholder = '25.00';
+          if (!inputBuf.matches(':focus') && inputBuf.dataset.dirty !== 'true') inputBuf.value = bufAvail;
         }
         const inputNotes = document.getElementById('inputCapacityNotes');
         if (inputNotes) {
@@ -4910,13 +5010,14 @@
       }
 
       // Demand forecast loader
-      async function loadDemand(signal) {
+      async function loadDemand(signal, silent = false) {
         const tbody = document.getElementById('demandTableBody');
         const alertBox = document.getElementById('demandAlertsContainer');
-        empty(tbody);
-        empty(alertBox);
-
-        tbody.appendChild(el('tr', {}, [el('td', { colSpan: '4', style: { textAlign: 'center', padding: '24px' }, textContent: 'Forecasting dairy inventory requirement...' })]));
+        if (!silent) {
+          empty(tbody);
+          empty(alertBox);
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: '4', style: { textAlign: 'center', padding: '24px' }, textContent: 'Forecasting dairy inventory requirement...' })]));
+        }
 
         let data;
         try {
@@ -4930,6 +5031,8 @@
           ]));
           throw err;
         }
+
+        empty(alertBox);
 
         document.getElementById('demandTotalLitres').textContent = (data.totalLitres || 0).toFixed(2) + ' L';
         document.getElementById('demandCowLitres').textContent = (data.cowMilkLitres || 0).toFixed(2) + ' L';
@@ -4980,10 +5083,12 @@
       }
 
 // Store Products & Practical Inventory Management
-      async function loadProducts(signal) {
+      async function loadProducts(signal, silent = false) {
         const tbody = document.getElementById('productsTableBody');
-        empty(tbody);
-        tbody.appendChild(el('tr', {}, [el('td', { colSpan: '11', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading grocery & store inventory...' })]));
+        if (!silent) {
+          empty(tbody);
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: '11', style: { textAlign: 'center', padding: '24px' }, textContent: 'Loading grocery & store inventory...' })]));
+        }
 
         try {
           const data = await apiRequest('/api/v1/admin/inventory', { signal });
@@ -5846,6 +5951,10 @@
         demandDatePicker.value = demandState.date;
         demandDatePicker.addEventListener('change', () => {
           demandState.date = demandDatePicker.value;
+          const ic = document.getElementById('inputCowCapacity');
+          const ib = document.getElementById('inputBuffaloCapacity');
+          if (ic) ic.dataset.dirty = 'false';
+          if (ib) ib.dataset.dirty = 'false';
           loadDemand();
         });
 
@@ -5936,7 +6045,20 @@
           });
         }
 
-        // Daily Milk Capacity Adjustment Form Handlers
+        // Daily Milk Capacity Adjustment Form Handlers (preserve unsaved inputs across live sync)
+        ['inputCowCapacity', 'inputBuffaloCapacity', 'inputCapacityNotes'].forEach((id) => {
+          const inp = document.getElementById(id);
+          if (inp) {
+            inp.addEventListener('input', () => { inp.dataset.dirty = 'true'; });
+          }
+        });
+        const clearCapDirtyFlags = () => {
+          ['inputCowCapacity', 'inputBuffaloCapacity', 'inputCapacityNotes'].forEach((id) => {
+            const inp = document.getElementById(id);
+            if (inp) inp.dataset.dirty = 'false';
+          });
+        };
+
         const btnSaveCapOverride = document.getElementById('btnSaveCapacityOverride');
         const btnSaveCapDefaults = document.getElementById('btnSaveCapacityDefaults');
         const capFeedback = document.getElementById('capacityFeedbackMsg');
@@ -5970,13 +6092,17 @@
             try {
               btnSaveCapOverride.disabled = true;
               btnSaveCapOverride.textContent = 'Saving...';
-              await apiRequest('/api/v1/admin/milk-capacity/overrides', {
+              const res = await apiRequest('/api/v1/admin/milk-capacity/overrides', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ deliveryDate: targetDate, cowLitres: cowVal, buffaloLitres: bufVal, notes })
               });
+              clearCapDirtyFlags();
+              if (res && res.capacity) renderCapacityAvailable(res.capacity);
               showCapFeedback('Daily capacity updated for ' + targetDate + '!', false);
-              await loadDemand();
+              await loadDemand(undefined, true);
+              refreshManager.lastSuccessTime = formatISTTimeOnly();
+              refreshManager.updateUI();
             } catch (err) {
               if (err.status === 404 || (err.message && err.message.includes('404'))) {
                 renderCapacityUnavailable('Milk inventory management is not available on the deployed backend. Please contact the administrator.');
@@ -6006,13 +6132,17 @@
             try {
               btnSaveCapDefaults.disabled = true;
               btnSaveCapDefaults.textContent = 'Saving...';
-              await apiRequest('/api/v1/admin/milk-capacity/defaults', {
+              const res = await apiRequest('/api/v1/admin/milk-capacity/defaults', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ cowLitres: cowVal, buffaloLitres: bufVal })
+                body: JSON.stringify({ cowLitres: cowVal, buffaloLitres: bufVal, date: demandState.date })
               });
+              clearCapDirtyFlags();
+              if (res && res.capacity) renderCapacityAvailable(res.capacity);
               showCapFeedback('Baseline default capacities updated and confirmed!', false);
-              await loadDemand();
+              await loadDemand(undefined, true);
+              refreshManager.lastSuccessTime = formatISTTimeOnly();
+              refreshManager.updateUI();
             } catch (err) {
               if (err.status === 404 || (err.message && err.message.includes('404'))) {
                 renderCapacityUnavailable('Milk inventory management is not available on the deployed backend. Please contact the administrator.');
@@ -6037,9 +6167,13 @@
             try {
               btnConfirm.disabled = true;
               btnConfirm.textContent = 'Confirming...';
-              await apiRequest('/api/v1/admin/milk-capacity/confirm', { method: 'POST' });
+              const res = await apiRequest('/api/v1/admin/milk-capacity/confirm', { method: 'POST' });
+              clearCapDirtyFlags();
+              if (res && res.capacity) renderCapacityAvailable(res.capacity);
               showCapFeedback('Farm supply capacity baseline confirmed! Sales enabled.', false);
-              await loadDemand();
+              await loadDemand(undefined, true);
+              refreshManager.lastSuccessTime = formatISTTimeOnly();
+              refreshManager.updateUI();
             } catch (err) {
               if (err.status === 404 || (err.message && err.message.includes('404'))) {
                 renderCapacityUnavailable('Milk inventory management is not available on the deployed backend. Please contact the administrator.');
@@ -6354,6 +6488,13 @@
           refreshManager.executeSync(false);
         }
       });
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('focus', () => {
+          if (document.visibilityState === 'visible' && currentToken && refreshManager.state !== 'expired') {
+            refreshManager.executeSync(false);
+          }
+        });
+      }
 
       // Run on DOM ready
       document.addEventListener('DOMContentLoaded', () => {

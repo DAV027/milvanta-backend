@@ -145,7 +145,7 @@ describe('active-catalog storefront contract', () => {
     assert.match(h.elements.get('#productCarousel').innerHTML, /Products temporarily unavailable/);
   });
 
-  it('fails closed for milk when the capacity endpoint is unavailable but keeps non-milk saleable', async () => {
+  it('keeps milk cards visible without sold-out badges when capacity endpoint is unavailable while blocking Buy Once checkout', async () => {
     const h = harness({ capacityOk: false });
     await h.load();
     const milk = h.context.window.products.find(p => p.id === 101);
@@ -153,8 +153,15 @@ describe('active-catalog storefront contract', () => {
     assert.equal(milk.isAvailable, false);
     assert.equal(paneer.isAvailable, undefined);
     const cards = h.elements.get('#productCarousel').children;
-    assert.match(cards[0].innerHTML, /Capacity Full for Tomorrow/);
+    assert.doesNotMatch(cards[0].innerHTML, /Capacity Full for Tomorrow|Sold Out for Tomorrow/);
+    assert.match(cards[0].innerHTML, /Buy Once/);
+    assert.match(cards[0].innerHTML, /Daily Subscription/);
     assert.match(cards[1].innerHTML, /View Details/);
+    // Attempting Buy Once addToCart for milk when capacity API is unavailable must fail closed, while non-milk succeeds
+    h.context.window.addToCart(101, 1);
+    assert.equal(h.context.window.state.cart.length, 0);
+    h.context.window.addToCart(506, 1);
+    assert.equal(h.context.window.state.cart.length, 1);
   });
 
   it('identifies milk by category, not a coincidental SKU ID', () => {

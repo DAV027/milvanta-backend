@@ -213,12 +213,13 @@
   }
 
   function getTomorrowDateString() {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    const yr = d.getFullYear();
-    const mo = String(d.getMonth() + 1).padStart(2, '0');
-    const da = String(d.getDate()).padStart(2, '0');
-    return `${yr}-${mo}-${da}`;
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(tomorrow);
+    } catch {
+      const offsetMs = (5 * 60 + 30) * 60 * 1000;
+      return new Date(tomorrow.getTime() + offsetMs).toISOString().slice(0, 10);
+    }
   }
 
   const state = {
@@ -1658,11 +1659,53 @@
       }
 
       // NORMAL PAYMENT: Custom Days Plan or Regular Products
+      const resolvedItems = await resolveCheckoutCartAgainstServer();
+      const targetDeliveryDate = state.deliveryDate || getTomorrowDateString();
+      const hasMilkItem = resolvedItems.some((it) => {
+        const nm = String(it.name || '').toLowerCase();
+        return it.category === 'Fresh Milk' || nm.includes('cow milk') || nm.includes('buffalo milk');
+      });
+
+      if (hasMilkItem) {
+        let capRes;
+        try {
+          const r = await fetch(`${API_BASE}/api/v1/milk-capacity/available?date=${encodeURIComponent(targetDeliveryDate)}`, { cache: 'no-store' });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          capRes = await r.json();
+          if (!capRes || !capRes.success) throw new Error('Invalid capacity response');
+        } catch (capErr) {
+          throw new Error('Unable to check availability. Please try again.');
+        }
+
+        let cowNeeded = 0;
+        let buffaloNeeded = 0;
+        for (const it of resolvedItems) {
+          const nm = String(it.name || '').toLowerCase();
+          if (it.category !== 'Fresh Milk' && !nm.includes('cow milk') && !nm.includes('buffalo milk')) continue;
+          const sizeStr = String(it.size || it.variant?.size || '500 ml').toLowerCase();
+          const litresEach = sizeStr.includes('500') ? 0.5 : (parseFloat(sizeStr) || 1);
+          const qty = Number(it.quantity || 1);
+          if (nm.includes('buffalo')) buffaloNeeded += litresEach * qty;
+          else cowNeeded += litresEach * qty;
+        }
+        const isTomorrow = targetDeliveryDate === getTomorrowDateString();
+        if (cowNeeded > 0 && (!capRes.cow?.isConfirmed || cowNeeded > (Number(capRes.cow?.remainingLitres) || 0) + 1e-6)) {
+          throw new Error(isTomorrow && (Number(capRes.cow?.remainingLitres) || 0) <= 0
+            ? 'Cow Milk is Sold Out for Tomorrow. Please choose another delivery date.'
+            : `Cow Milk has only ${(Number(capRes.cow?.remainingLitres) || 0).toFixed(1)}L remaining for ${targetDeliveryDate}.`);
+        }
+        if (buffaloNeeded > 0 && (!capRes.buffalo?.isConfirmed || buffaloNeeded > (Number(capRes.buffalo?.remainingLitres) || 0) + 1e-6)) {
+          throw new Error(isTomorrow && (Number(capRes.buffalo?.remainingLitres) || 0) <= 0
+            ? 'Buffalo Milk is Sold Out for Tomorrow. Please choose another delivery date.'
+            : `Buffalo Milk has only ${(Number(capRes.buffalo?.remainingLitres) || 0).toFixed(1)}L remaining for ${targetDeliveryDate}.`);
+        }
+      }
+
       const orderBody = {
         address: state.addressDraft,
-        deliveryDate: state.deliveryDate || getTomorrowDateString(),
+        deliveryDate: targetDeliveryDate,
         // Resolve against the authoritative live catalog before reserving stock.
-        items: await resolveCheckoutCartAgainstServer()
+        items: resolvedItems
       };
 
       let order;
