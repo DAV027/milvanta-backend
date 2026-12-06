@@ -147,7 +147,7 @@ describe('1. Milk Capacity Management & Authorization Guards', () => {
     assert.ok(body.capacity.cow);
     assert.ok(body.capacity.buffalo);
     assert.equal(body.capacity.cow.availableLitres, 100); // baseline default
-    assert.equal(body.capacity.buffalo.availableLitres, 80); // baseline default
+    assert.equal(body.capacity.buffalo.availableLitres, 25); // baseline default
   });
 
   it('allows authorized admin to set date-specific capacity overrides', async () => {

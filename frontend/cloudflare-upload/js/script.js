@@ -508,6 +508,8 @@ const state = {
   addressDraft: {},
   purchaseMode: 'onetime',
   subPlanType: 'month',
+  buyOnceDeliveryDate: '',
+  buyOnceCapacity: { status: 'idle', date: '', cow: null, buffalo: null },
   pincode: (() => { try { return localStorage.getItem('milvanta-pincode') || '500049'; } catch { return '500049'; } })(),
   area: (() => { try { return localStorage.getItem('milvanta-area') || 'Hafeezpet'; } catch { return 'Hafeezpet'; } })(),
   checkoutKey: (() => { try { return sessionStorage.getItem('milvanta-checkout-key') || ''; } catch { return ''; } })(),
@@ -773,27 +775,200 @@ function updateSubscriptionSummary() {
   }
 }
 
+function getTomorrowISTYMD() {
+  const istNow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(istNow);
+  } catch {
+    const offsetMs = (5 * 60 + 30) * 60 * 1000;
+    return new Date(istNow.getTime() + offsetMs).toISOString().slice(0, 10);
+  }
+}
+
+function getMilkTypeKey(p) {
+  return String(p?.name || '').toLowerCase().includes('buffalo') ? 'buffalo' : 'cow';
+}
+
+function getMilkBuyOnceStatus(product, sizeStr, requestedQty = 1) {
+  const dateStr = state.buyOnceDeliveryDate || getTomorrowISTYMD();
+  const tomorrowYMD = getTomorrowISTYMD();
+  const isTomorrow = dateStr === tomorrowYMD;
+  const capState = state.buyOnceCapacity || {};
+
+  if (capState.status === 'loading' || capState.status === 'idle' || capState.date !== dateStr) {
+    return { status: 'loading', remainingLitres: 0, maxPacks: 0, requestedLitres: 0, message: 'Checking live availability…' };
+  }
+  if (capState.status === 'error') {
+    return { status: 'error', remainingLitres: 0, maxPacks: 0, requestedLitres: 0, message: 'Unable to check availability. Please try again.' };
+  }
+
+  const milkType = getMilkTypeKey(product);
+  const cap = capState[milkType];
+  if (!cap || !cap.isConfirmed) {
+    return {
+      status: 'sold_out',
+      remainingLitres: 0,
+      maxPacks: 0,
+      requestedLitres: 0,
+      message: isTomorrow ? 'Sold Out for Tomorrow' : `Sold Out for ${dateStr}`
+    };
+  }
+
+  const remainingLitres = Math.max(0, Number(cap.remainingLitres) || 0);
+  const litresPerUnit = Math.max(0.5, parseLitresFromSize(sizeStr || product?.size || '500 ml'));
+  const maxPacks = Math.floor((remainingLitres + 1e-6) / litresPerUnit);
+  const qty = Math.max(1, Number(requestedQty) || 1);
+  const requestedLitres = Number((litresPerUnit * qty).toFixed(2));
+
+  if (remainingLitres <= 0 || maxPacks <= 0) {
+    return {
+      status: 'sold_out',
+      remainingLitres,
+      maxPacks: 0,
+      requestedLitres,
+      message: isTomorrow ? 'Sold Out for Tomorrow' : `Sold Out for ${dateStr}`
+    };
+  }
+
+  if (requestedLitres > remainingLitres + 1e-6) {
+    return {
+      status: 'limit_exceeded',
+      remainingLitres,
+      maxPacks,
+      requestedLitres,
+      message: `Only ${maxPacks} pack${maxPacks === 1 ? '' : 's'} (${remainingLitres.toFixed(1)} L) remaining for ${isTomorrow ? 'tomorrow' : dateStr}`
+    };
+  }
+
+  return {
+    status: 'available',
+    remainingLitres,
+    maxPacks,
+    requestedLitres,
+    message: `${remainingLitres.toFixed(1)} L remaining for ${isTomorrow ? 'tomorrow (6:00 AM – 7:00 AM)' : dateStr}`
+  };
+}
+
+let buyOnceCapRequestId = 0;
+async function refreshBuyOnceCapacity(dateYMD) {
+  const targetDate = (dateYMD && /^\d{4}-\d{2}-\d{2}$/.test(dateYMD)) ? dateYMD : getTomorrowISTYMD();
+  state.buyOnceDeliveryDate = targetDate;
+  const reqId = ++buyOnceCapRequestId;
+  state.buyOnceCapacity = { status: 'loading', date: targetDate, cow: null, buffalo: null };
+  updateModalAddToCartBtn();
+
+  try {
+    const res = await fetch(`${API_URL}/api/v1/milk-capacity/available?date=${encodeURIComponent(targetDate)}`, {
+      cache: 'no-store'
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (reqId !== buyOnceCapRequestId) return;
+    if (!data || !data.success) throw new Error('Invalid capacity response');
+    state.buyOnceCapacity = {
+      status: 'ready',
+      date: data.date || targetDate,
+      cow: data.cow || null,
+      buffalo: data.buffalo || null
+    };
+  } catch (err) {
+    if (reqId !== buyOnceCapRequestId) return;
+    state.buyOnceCapacity = { status: 'error', date: targetDate, cow: null, buffalo: null };
+  }
+  updateModalAddToCartBtn();
+}
+
 function getModalUnitPrice() {
   if (state.selectedVariant) return state.selectedVariant.price;
   const p = findProductById(state.activeProductId);
   return p ? p.price : 0;
 }
 
+function renderBuyOnceAvailabilityUI(p) {
+  const availBox = $('#buyOnceAvailabilityBox');
+  const availText = $('#buyOnceAvailabilityText');
+  const stockBadge = $('#modalStock');
+  const addBtn = $('#modalAddToCart');
+  const sizeStr = state.selectedVariant?.size || p?.size || '500 ml';
+  const info = getMilkBuyOnceStatus(p, sizeStr, state.modalQty || 1);
+
+  if (availBox && availText) {
+    availText.textContent = info.message;
+    if (info.status === 'available') {
+      availBox.style.color = '#15803d';
+    } else if (info.status === 'sold_out' || info.status === 'limit_exceeded') {
+      availBox.style.color = '#b91c1c';
+    } else if (info.status === 'error') {
+      availBox.style.color = '#b45309';
+    } else {
+      availBox.style.color = '#475569';
+    }
+  }
+
+  if (stockBadge) {
+    if (info.status === 'available') {
+      stockBadge.innerHTML = `<span class="stock-dot">●</span> <span id="modalStockText">Available · ${escapeHtml(info.remainingLitres.toFixed(1))} L remaining</span>`;
+    } else if (info.status === 'sold_out') {
+      stockBadge.innerHTML = `<span class="stock-dot out">●</span> <span id="modalStockText">${escapeHtml(info.message)}</span>`;
+    } else if (info.status === 'limit_exceeded') {
+      stockBadge.innerHTML = `<span class="stock-dot out">●</span> <span id="modalStockText">${escapeHtml(info.message)}</span>`;
+    } else if (info.status === 'error') {
+      stockBadge.innerHTML = `<span class="stock-dot out">●</span> <span id="modalStockText">Unable to check availability. Please try again.</span>`;
+    } else {
+      stockBadge.innerHTML = '<span class="stock-dot">●</span> <span id="modalStockText">Checking availability…</span>';
+    }
+  }
+
+  if (addBtn && state.purchaseMode === 'onetime') {
+    if (info.status === 'available') {
+      addBtn.disabled = false;
+      const unitPrice = getModalUnitPrice();
+      const qty = state.modalQty || 1;
+      const total = unitPrice * qty;
+      addBtn.innerHTML = `<span>Add to cart · ₹${total.toLocaleString('en-IN')}</span>`;
+    } else if (info.status === 'sold_out') {
+      addBtn.disabled = true;
+      addBtn.innerHTML = `<span>${escapeHtml(info.message)}</span>`;
+    } else if (info.status === 'limit_exceeded') {
+      addBtn.disabled = true;
+      addBtn.innerHTML = `<span>Max ${info.maxPacks} pack${info.maxPacks === 1 ? '' : 's'} available</span>`;
+    } else if (info.status === 'error') {
+      addBtn.disabled = true;
+      addBtn.innerHTML = '<span>Availability check failed</span>';
+    } else {
+      addBtn.disabled = true;
+      addBtn.innerHTML = '<span>Checking availability…</span>';
+    }
+  }
+}
+
 function updateModalAddToCartBtn() {
   const addBtn = $('#modalAddToCart');
   if (!addBtn) return;
   const p = findProductById(state.activeProductId);
+  if (!p) return;
+
+  if (isFreshMilkProduct(p)) {
+    if (state.purchaseMode === 'subscription') {
+      addBtn.disabled = false;
+      const stockBadge = $('#modalStock');
+      if (stockBadge) {
+        stockBadge.innerHTML = '<span class="stock-dot">●</span> <span id="modalStockText">Daily Subscription Eligible · Morning 6–7 AM</span>';
+      }
+      updateSubscriptionSummary();
+      return;
+    }
+    renderBuyOnceAvailabilityUI(p);
+    return;
+  }
+
   const stock = p?.stockQuantity !== undefined ? p.stockQuantity : 0;
-  if (!state.catalogConnected || stock <= 0 || (isFreshMilkProduct(p) && p.isAvailable !== true)) {
+  if (!state.catalogConnected || stock <= 0) {
     addBtn.disabled = true;
     addBtn.innerHTML = '<span>Out of stock</span>';
     return;
   }
   addBtn.disabled = false;
-  if (state.purchaseMode === 'subscription' && isFreshMilkProduct(p)) {
-    updateSubscriptionSummary();
-    return;
-  }
   const unitPrice = getModalUnitPrice();
   const qty = state.modalQty || 1;
   const total = unitPrice * qty;
@@ -806,6 +981,7 @@ function setPurchaseMode(mode) {
   const isMilk = isFreshMilkProduct(p);
   const modeSwitch = $('#modalPurchaseModeWrap');
   const subPlanner = $('#modalSubscriptionPlanWrap');
+  const buyOnceWrap = $('#milkBuyOnceWrap');
   const qtyRow = $('.modal-action-bar .quantity-row');
   const actionBar = $('.modal-action-bar');
   const variantChips = $('#variantChips');
@@ -819,6 +995,7 @@ function setPurchaseMode(mode) {
   }
 
   if (mode === 'subscription' && isMilk) {
+    if (buyOnceWrap) buyOnceWrap.classList.add('hidden');
     if (subPlanner) subPlanner.classList.remove('hidden');
     if (qtyRow) qtyRow.style.display = 'none';
     if (actionBar) actionBar.style.justifyContent = 'flex-end';
@@ -844,8 +1021,13 @@ function setPurchaseMode(mode) {
     };
     $('#modalPrice').textContent = `₹${rates.dailyRate} / day`;
     updateSubscriptionSummary();
+    updateModalAddToCartBtn();
   } else {
     if (subPlanner) subPlanner.classList.add('hidden');
+    if (buyOnceWrap) {
+      if (isMilk) buyOnceWrap.classList.remove('hidden');
+      else buyOnceWrap.classList.add('hidden');
+    }
     if (qtyRow) qtyRow.style.display = '';
     if (actionBar) actionBar.style.justifyContent = 'space-between';
     if (variantChips) variantChips.classList.remove('hidden');
@@ -1365,7 +1547,7 @@ function getProductFeatures(p) {
     return [
       { icon: '🌿', text: '100% Raw & Unprocessed' },
       { icon: '❄️', text: 'Chilled Under 4°C' },
-      { icon: '🧪', text: '18-Point Lab Tested' }
+      { icon: '🧪', text: 'Lab Tested' }
     ];
   }
 
@@ -1662,15 +1844,14 @@ function renderCatalog() {
 
     const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
     const isMilkProduct = isFreshMilkProduct(p);
-    const isOutOfStock = (Number.isFinite(Number(p.stockQuantity)) && Number(p.stockQuantity) <= 0) ||
-      (isMilkProduct && p.isAvailable !== true);
+    const isNonMilkOutOfStock = !isMilkProduct && Number.isFinite(Number(p.stockQuantity)) && Number(p.stockQuantity) <= 0;
 
-    const displayBadge = isOutOfStock
-      ? (isMilkProduct ? 'Sold Out for Tomorrow' : 'Out of Stock')
-      : (isMilkProduct ? 'Daily Subscription' : p.badge);
-    const badgeClass = isOutOfStock
-      ? 'product-card-badge is-out-of-stock'
-      : (isMilkProduct ? 'product-card-badge sub-badge' : 'product-card-badge');
+    const displayBadge = isMilkProduct
+      ? 'Daily Subscription'
+      : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge);
+    const badgeClass = isMilkProduct
+      ? 'product-card-badge sub-badge'
+      : (isNonMilkOutOfStock ? 'product-card-badge is-out-of-stock' : 'product-card-badge');
 
     const highlightsHtml = features.map(f => `
       <li class="quality-item">
@@ -1701,24 +1882,26 @@ function renderCatalog() {
         <ul class="card-quality-list">
           ${highlightsHtml}
         </ul>
-        <div class="card-capacity-status ${isOutOfStock ? 'is-out' : 'is-available'}">
-          <span class="capacity-dot"></span>
-          <span class="capacity-text">
-            ${isOutOfStock 
-              ? (isMilkProduct ? 'Sold Out for Tomorrow · Daily capacity filled' : 'Currently out of stock')
-              : (isMilkProduct ? 'Available for Morning Delivery · Dispatched by 7 AM' : 'In Stock · Available to order')}
-          </span>
-        </div>
-        <div class="card-milk-choices">
-          ${isOutOfStock ? `
-            <button type="button" class="btn-milk-choice btn-milk-disabled" disabled>${isMilkProduct ? 'Capacity Full for Tomorrow' : 'Out of Stock'}</button>
-          ` : isMilkProduct ? `
+        ${isMilkProduct ? `
+          <div class="card-milk-choices">
             <button type="button" class="btn-milk-choice btn-milk-buy-once" data-milk-action="onetime" data-product-id="${p.id}" aria-label="Buy ${escapeHtml(p.name)} once">Buy Once</button>
             <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="subscription" data-product-id="${p.id}" aria-label="Daily subscription for ${escapeHtml(p.name)}">Daily Subscription</button>
-          ` : `
-            <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="onetime" data-product-id="${p.id}" aria-label="View ${escapeHtml(p.name)} details">View Details</button>
-          `}
-        </div>
+          </div>
+        ` : `
+          <div class="card-capacity-status ${isNonMilkOutOfStock ? 'is-out' : 'is-available'}">
+            <span class="capacity-dot"></span>
+            <span class="capacity-text">
+              ${isNonMilkOutOfStock ? 'Currently out of stock' : 'In Stock · Available to order'}
+            </span>
+          </div>
+          <div class="card-milk-choices">
+            ${isNonMilkOutOfStock ? `
+              <button type="button" class="btn-milk-choice btn-milk-disabled" disabled>Out of Stock</button>
+            ` : `
+              <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="onetime" data-product-id="${p.id}" aria-label="View ${escapeHtml(p.name)} details">View Details</button>
+            `}
+          </div>
+        `}
       </div>
     `;
 
@@ -1773,15 +1956,16 @@ function openProductModal(id, initialMode = 'onetime') {
     $('#modalImage').style.objectPosition = '';
   }
 
-  // Stock availability badge & Add to Cart button state
+  // Stock availability badge & Add to Cart button state (milk capacity is evaluated separately in Buy Once flow)
+  const isMilk = isFreshMilkProduct(p);
   const stock = Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0;
-  const unavailable = !state.catalogConnected || stock <= 0 || (isFreshMilkProduct(p) && p.isAvailable !== true);
+  const unavailable = !isMilk && (!state.catalogConnected || stock <= 0);
   const stockBadge = $('#modalStock');
   const addBtn = $('#modalAddToCart');
 
   if (unavailable) {
     if (stockBadge) {
-      stockBadge.innerHTML = '<span class="stock-dot out">●</span> <span id="modalStockText">Out of Stock · Available Tomorrow</span>';
+      stockBadge.innerHTML = '<span class="stock-dot out">●</span> <span id="modalStockText">Out of Stock</span>';
     }
     if (addBtn) {
       addBtn.disabled = true;
@@ -1858,21 +2042,32 @@ function openProductModal(id, initialMode = 'onetime') {
   }
 
   // Setup Subscription vs Buy Once UI for Fresh Milk
-  const isMilk = isFreshMilkProduct(p);
   const modeSwitch = $('#modalPurchaseModeWrap');
   const subPlanner = $('#modalSubscriptionPlanWrap');
+  const buyOnceWrap = $('#milkBuyOnceWrap');
   const qtyRow = $('.modal-action-bar .quantity-row');
 
   if (isMilk) {
     if (modeSwitch) modeSwitch.classList.remove('hidden');
     state.subMonthsCount = 1;
+    const tomorrowYMD = getTomorrowISTYMD();
+    state.buyOnceDeliveryDate = tomorrowYMD;
+    const dateInput = $('#buyOnceDeliveryDate');
+    if (dateInput) {
+      dateInput.min = tomorrowYMD;
+      dateInput.value = tomorrowYMD;
+    }
     populateSubscriptionMonths($('#subStartMonthSelect') || $('#subMonthSelect'));
     setPurchaseMode(initialMode === 'subscription' ? 'subscription' : 'onetime');
+    refreshBuyOnceCapacity(state.buyOnceDeliveryDate);
+    startBuyOnceModalPolling();
   } else {
     if (modeSwitch) modeSwitch.classList.add('hidden');
     if (subPlanner) subPlanner.classList.add('hidden');
+    if (buyOnceWrap) buyOnceWrap.classList.add('hidden');
     if (qtyRow) qtyRow.style.display = '';
     state.purchaseMode = 'onetime';
+    stopBuyOnceModalPolling();
     updateModalAddToCartBtn();
   }
 
@@ -1895,7 +2090,31 @@ function openProductModal(id, initialMode = 'onetime') {
   if (scrollArea) scrollArea.scrollTop = 0;
 }
 
+let buyOnceModalTimer = null;
+function startBuyOnceModalPolling() {
+  stopBuyOnceModalPolling();
+  buyOnceModalTimer = setInterval(() => {
+    const modal = $('#productModal');
+    if (!modal || modal.classList.contains('hidden')) {
+      stopBuyOnceModalPolling();
+      return;
+    }
+    const p = findProductById(state.activeProductId);
+    if (p && isFreshMilkProduct(p) && state.purchaseMode === 'onetime' && document.visibilityState === 'visible') {
+      refreshBuyOnceCapacity(state.buyOnceDeliveryDate || getTomorrowISTYMD());
+    }
+  }, 15000);
+}
+
+function stopBuyOnceModalPolling() {
+  if (buyOnceModalTimer) {
+    clearInterval(buyOnceModalTimer);
+    buyOnceModalTimer = null;
+  }
+}
+
 function closeProductModal() {
+  stopBuyOnceModalPolling();
   const modal = $('#productModal');
   modal.classList.add('hidden');
   modal.setAttribute('aria-hidden', 'true');
@@ -1977,17 +2196,7 @@ function addToCart(id, quantity = 1, variant = null) {
   }
   const numId = Number(p.id);
 
-  // Prevent adding out-of-stock items
-  const stock = Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0;
-  if (stock <= 0 || (isFreshMilkProduct(p) && p.isAvailable !== true)) {
-    state.checkoutNotice = `${p.name} is currently unavailable.`;
-    renderCart();
-    setCartOpen(true);
-    return;
-  }
-
-  // If no variant was passed, but the product has variants (e.g., added via quick-add card button),
-  // default to the first variant so price and size match the default catalog variant
+  // If no variant was passed, default to the first variant so price and size match
   const effectiveVariant = variant || (p.variants && p.variants.length > 0 ? p.variants[0] : null);
   const targetSize = effectiveVariant?.size != null
     ? String(effectiveVariant.size).trim()
@@ -2004,6 +2213,32 @@ function addToCart(id, quantity = 1, variant = null) {
     return !entrySize;
   });
 
+  if (isFreshMilkProduct(p) && !effectiveVariant?.isContinuousMonthsPlan) {
+    if (state.buyOnceCapacity.status !== 'ready') {
+      state.checkoutNotice = 'Unable to check availability. Please try again.';
+      refreshBuyOnceCapacity(state.buyOnceDeliveryDate || getTomorrowISTYMD());
+      renderCart();
+      setCartOpen(true);
+      return;
+    }
+    const info = getMilkBuyOnceStatus(p, targetSize, (existing?.quantity || 0) + quantity);
+    if (info.status !== 'available') {
+      state.checkoutNotice = info.message || 'Sold Out for Tomorrow';
+      renderCart();
+      setCartOpen(true);
+      return;
+    }
+  } else if (!isFreshMilkProduct(p)) {
+    // Prevent adding out-of-stock non-milk items
+    const stock = Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0;
+    if (stock <= 0) {
+      state.checkoutNotice = `${p.name} is currently unavailable.`;
+      renderCart();
+      setCartOpen(true);
+      return;
+    }
+  }
+
   if ((existing?.quantity || 0) + quantity > 25) {
     state.checkoutNotice = 'You can add up to 25 units per item.';
     renderCart();
@@ -2016,6 +2251,9 @@ function addToCart(id, quantity = 1, variant = null) {
     if (!existing.price) existing.price = effectiveVariant?.price || p.price;
     if (!existing.image) existing.image = p.image;
     if (!existing.size) existing.size = effectiveVariant?.size || p.size;
+    if (isFreshMilkProduct(p) && !effectiveVariant?.isContinuousMonthsPlan) {
+      existing.deliveryDate = state.buyOnceDeliveryDate || getTomorrowISTYMD();
+    }
     if (effectiveVariant?.isContinuousMonthsPlan) {
       existing.isContinuousMonthsPlan = true;
       existing.isSubscriptionPlan = true;
@@ -2029,6 +2267,7 @@ function addToCart(id, quantity = 1, variant = null) {
       size: effectiveVariant?.size || p.size,
       image: p.image,
       quantity,
+      ...(isFreshMilkProduct(p) && !effectiveVariant?.isContinuousMonthsPlan ? { deliveryDate: state.buyOnceDeliveryDate || getTomorrowISTYMD() } : {}),
       ...(effectiveVariant ? { variant: effectiveVariant } : {}),
       ...(effectiveVariant?.isContinuousMonthsPlan ? { isContinuousMonthsPlan: true, isSubscriptionPlan: true, subscriptionPlan: effectiveVariant.subscriptionPlan } : {})
     });
@@ -3145,10 +3384,40 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Modal Stepper
+  // Buy Once delivery date selector
+  $('#buyOnceDeliveryDate')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+      refreshBuyOnceCapacity(val);
+    }
+  });
+
+  // Refresh live milk Buy Once availability when returning to tab or focusing window
+  const refreshIfMilkModalOpen = () => {
+    const modal = $('#productModal');
+    if (!modal || modal.classList.contains('hidden')) return;
+    const p = findProductById(state.activeProductId);
+    if (p && isFreshMilkProduct(p) && state.purchaseMode === 'onetime') {
+      refreshBuyOnceCapacity(state.buyOnceDeliveryDate || getTomorrowISTYMD());
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshIfMilkModalOpen();
+  });
+  window.addEventListener('focus', refreshIfMilkModalOpen);
+
+  // Modal Stepper (limited by remaining milk capacity for Buy Once)
   document.querySelectorAll('.qty-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.modalQty = Math.min(25, Math.max(1, state.modalQty + (btn.dataset.action === 'increase' ? 1 : -1)));
+      const delta = btn.dataset.action === 'increase' ? 1 : -1;
+      let maxAllowed = 25;
+      const p = findProductById(state.activeProductId);
+      if (p && isFreshMilkProduct(p) && state.purchaseMode === 'onetime' && state.buyOnceCapacity.status === 'ready') {
+        const sizeStr = state.selectedVariant?.size || p.size || '500 ml';
+        const info = getMilkBuyOnceStatus(p, sizeStr, 1);
+        if (info.maxPacks > 0) maxAllowed = Math.min(25, info.maxPacks);
+      }
+      state.modalQty = Math.min(maxAllowed, Math.max(1, state.modalQty + delta));
       $('#modalQty').textContent = state.modalQty;
       updateModalAddToCartBtn();
     });

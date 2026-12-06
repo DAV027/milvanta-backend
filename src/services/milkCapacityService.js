@@ -182,7 +182,7 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
     'SELECT milk_type, daily_litres, is_confirmed FROM milk_capacity_defaults'
   );
   let cowDefault = 100.0;
-  let buffaloDefault = 80.0;
+  let buffaloDefault = 25.0;
   let cowDefaultConfirmed = false;
   let buffaloDefaultConfirmed = false;
 
@@ -324,6 +324,9 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
   }
 
   // C. Count recent pending_authorization subscriptions holding capacity (15-minute checkout reservation window)
+  let cowPendingSubLitres = 0;
+  let buffaloPendingSubLitres = 0;
+
   const pendingSubs = await poolOrClient.query(
     `SELECT id, product_name, quantity, quantity_num, notes, created_at
      FROM customer_subscriptions
@@ -360,8 +363,10 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
       const type = identifyMilkType(pending.product_name) || 'cow';
       if (type === 'buffalo') {
         buffaloSubLitres += vol;
+        buffaloPendingSubLitres += vol;
       } else {
         cowSubLitres += vol;
+        cowPendingSubLitres += vol;
       }
     }
   }
@@ -369,6 +374,10 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
   // 4. Calculate committed one-time order deliveries
   let cowOneTimeLitres = 0;
   let buffaloOneTimeLitres = 0;
+  let cowPaidOneTimeLitres = 0;
+  let buffaloPaidOneTimeLitres = 0;
+  let cowReservedOneTimeLitres = 0;
+  let buffaloReservedOneTimeLitres = 0;
   let totalOneTimeDrops = 0;
 
   const oneTimeOrders = await poolOrClient.query(
@@ -385,6 +394,7 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
 
   for (const ord of oneTimeOrders.rows) {
     totalOneTimeDrops++;
+    const isPaid = ord.payment_status === 'paid';
     const items = Array.isArray(ord.items)
       ? ord.items
       : (typeof ord.items === 'string' ? JSON.parse(ord.items || '[]') : []);
@@ -394,8 +404,12 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
       if (calc.isMilk) {
         if (calc.milkType === 'buffalo') {
           buffaloOneTimeLitres += calc.litres;
+          if (isPaid) buffaloPaidOneTimeLitres += calc.litres;
+          else buffaloReservedOneTimeLitres += calc.litres;
         } else {
           cowOneTimeLitres += calc.litres;
+          if (isPaid) cowPaidOneTimeLitres += calc.litres;
+          else cowReservedOneTimeLitres += calc.litres;
         }
       }
     }
@@ -407,21 +421,34 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
 
   const cowRemaining = Number(Math.max(0, cowAvailable - cowTotalCommitted).toFixed(2));
   const buffaloRemaining = Number(Math.max(0, buffaloAvailable - buffaloTotalCommitted).toFixed(2));
+  const cowActiveReservations = Number((cowReservedOneTimeLitres + cowPendingSubLitres).toFixed(2));
+  const buffaloActiveReservations = Number((buffaloReservedOneTimeLitres + buffaloPendingSubLitres).toFixed(2));
+  const cowUtilization = cowAvailable > 0
+    ? Number(Math.min(100, (cowTotalCommitted / cowAvailable) * 100).toFixed(1))
+    : (cowTotalCommitted > 0 ? 100 : 0);
+  const buffaloUtilization = buffaloAvailable > 0
+    ? Number(Math.min(100, (buffaloTotalCommitted / buffaloAvailable) * 100).toFixed(1))
+    : (buffaloTotalCommitted > 0 ? 100 : 0);
 
   return {
     date: dateStr,
     isConfirmed: cowIsConfirmed && buffaloIsConfirmed,
     cow: {
+      defaultLitres: Number(cowDefault.toFixed(2)),
       availableLitres: Number(cowAvailable.toFixed(2)),
       total: Number(cowAvailable.toFixed(2)),
       subscriptionLitres: Number(cowSubLitres.toFixed(2)),
+      activeSubscriptionLitres: Number(Math.max(0, cowSubLitres - cowPendingSubLitres).toFixed(2)),
       oneTimeLitres: Number(cowOneTimeLitres.toFixed(2)),
+      paidOneTimeLitres: Number(cowPaidOneTimeLitres.toFixed(2)),
+      activeReservationLitres: cowActiveReservations,
       totalCommittedLitres: cowTotalCommitted,
       committedTotal: cowTotalCommitted,
       committedOneTime: Number(cowOneTimeLitres.toFixed(2)),
       committedSubscription: Number(cowSubLitres.toFixed(2)),
       remainingLitres: cowRemaining,
       remaining: cowRemaining,
+      utilizationPercent: cowUtilization,
       isConfirmed: cowIsConfirmed,
       isOverCapacity: cowTotalCommitted > cowAvailable,
       hasOverride: cowHasOverride,
@@ -429,16 +456,21 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
       overrideNotes: cowOverrideNotes
     },
     buffalo: {
+      defaultLitres: Number(buffaloDefault.toFixed(2)),
       availableLitres: Number(buffaloAvailable.toFixed(2)),
       total: Number(buffaloAvailable.toFixed(2)),
       subscriptionLitres: Number(buffaloSubLitres.toFixed(2)),
+      activeSubscriptionLitres: Number(Math.max(0, buffaloSubLitres - buffaloPendingSubLitres).toFixed(2)),
       oneTimeLitres: Number(buffaloOneTimeLitres.toFixed(2)),
+      paidOneTimeLitres: Number(buffaloPaidOneTimeLitres.toFixed(2)),
+      activeReservationLitres: buffaloActiveReservations,
       totalCommittedLitres: buffaloTotalCommitted,
       committedTotal: buffaloTotalCommitted,
       committedOneTime: Number(buffaloOneTimeLitres.toFixed(2)),
       committedSubscription: Number(buffaloSubLitres.toFixed(2)),
       remainingLitres: buffaloRemaining,
       remaining: buffaloRemaining,
+      utilizationPercent: buffaloUtilization,
       isConfirmed: buffaloIsConfirmed,
       isOverCapacity: buffaloTotalCommitted > buffaloAvailable,
       hasOverride: buffaloHasOverride,
@@ -449,6 +481,7 @@ export async function getMilkCapacity(poolOrClient, targetDate) {
       availableLitres: Number((cowAvailable + buffaloAvailable).toFixed(2)),
       subscriptionLitres: Number((cowSubLitres + buffaloSubLitres).toFixed(2)),
       oneTimeLitres: Number((cowOneTimeLitres + buffaloOneTimeLitres).toFixed(2)),
+      activeReservationLitres: Number((cowActiveReservations + buffaloActiveReservations).toFixed(2)),
       totalCommittedLitres: Number((cowTotalCommitted + buffaloTotalCommitted).toFixed(2)),
       remainingLitres: Number((cowRemaining + buffaloRemaining).toFixed(2)),
       isConfirmed: cowIsConfirmed && buffaloIsConfirmed,
