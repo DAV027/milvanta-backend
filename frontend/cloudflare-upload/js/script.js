@@ -483,9 +483,9 @@ function setAuthToken(token) {
 
 // App State
 const state = {
-  selectedCategory: 'All',
+  selectedCategory: 'Fresh Milk',
   catalogLoading: true,
-  viewMode: 'grid',
+  viewMode: 'carousel',
   dietaryFilter: 'all',
   sortBy: 'featured',
   searchTerm: '',

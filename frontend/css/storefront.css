@@ -1187,8 +1187,10 @@ button, input, select {
 .catalog-controls {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  margin: 14px 0 8px;
 }
 
 .diet-filter-btn {
@@ -2001,8 +2003,30 @@ button, input, select {
     margin-bottom: 2px;
   }
 
+  .product-carousel.is-grid-view .product-card .card-price-row {
+    gap: 6px;
+    margin-bottom: 6px;
+    align-items: center;
+  }
+
+  .product-carousel.is-grid-view .product-card .card-price-left {
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    align-items: baseline;
+    min-width: 0;
+  }
+
+  .product-carousel.is-grid-view .product-card .price-from {
+    font-size: 0.62rem !important;
+  }
+
   .product-carousel.is-grid-view .product-card .card-price-val {
     font-size: 1.02rem !important;
+  }
+
+  .product-carousel.is-grid-view .product-card .card-size-label {
+    font-size: 0.68rem !important;
+    white-space: nowrap;
   }
 
   .product-carousel.is-grid-view .product-card .card-round-cart-btn {
@@ -2022,7 +2046,21 @@ button, input, select {
 
   .product-carousel.is-grid-view .product-card .card-pill-tag {
     padding: 2px 5px !important;
-    font-size: 0.62rem !important;
+    font-size: 0.60rem !important;
+  }
+
+  .product-carousel.is-grid-view .product-card .card-milk-choices {
+    flex-direction: column !important;
+    gap: 6px !important;
+    margin-top: 8px !important;
+  }
+
+  .product-carousel.is-grid-view .product-card .btn-milk-choice {
+    width: 100% !important;
+    min-height: 34px !important;
+    padding: 6px 8px !important;
+    font-size: 0.74rem !important;
+    border-radius: 8px !important;
   }
 }
 
@@ -4119,8 +4157,10 @@ body.cart-open .cart-scrim {
 
   .catalog-controls {
     display: flex;
+    justify-content: flex-start;
     overflow-x: auto;
     width: 100%;
+    margin: 12px 0 6px;
     padding-bottom: 4px;
     flex-wrap: nowrap;
     -webkit-overflow-scrolling: touch;
