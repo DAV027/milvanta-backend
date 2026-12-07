@@ -26,6 +26,39 @@ export function generateRefundRequestNumber(type = 'ord') {
   return `${prefix}-${timestamp}-${random}`;
 }
 
+export function normalizeRefundItems(raw) {
+  if (!Array.isArray(raw)) return [];
+  const integer = v => v != null && v !== '' && typeof v !== 'boolean' && Number.isSafeInteger(Number(v)) && Number(v) >= 0 ? Number(v) : null;
+  return raw.map((item,index) => {
+    const quantity=integer(item.quantity);
+    const explicitLine=integer(item.lineTotalPaise ?? item.line_total_paise);
+    const legacyRupees=typeof item.price === 'number' && Number.isFinite(item.price) ? integer(Math.round(item.price*100)) : null;
+    const unit=integer(item.unitPricePaise ?? item.unit_price_paise ?? item.pricePaise) ?? legacyRupees ?? (quantity>0 && explicitLine!==null && explicitLine%quantity===0 ? explicitLine/quantity : null);
+    const computed=unit!==null && quantity>0 ? integer(unit*quantity) : null;
+    const valid=computed!==null && (explicitLine===null || explicitLine===computed);
+    return {index,productId:item.productId ?? item.product_id ?? item.id ?? null,name:item.name ?? item.productName ?? item.product_name ?? 'Item',quantity,packSize:item.unit ?? item.packSize ?? item.pack_size ?? item.size ?? null,pricePaise:valid?unit:null,totalPaise:valid?computed:null};
+  });
+}
+
+export function calculateSelectedRefund(items, selected, maximum) {
+  if (selected == null) return {amount:maximum,items};
+  if (!Array.isArray(selected) || selected.length===0) return {error:'invalid_refund_items'};
+  const used=new Set(); const picked=[]; let sum=0;
+  for(const sel of selected){
+    if(!sel || typeof sel!=='object') return {error:'invalid_refund_items'};
+    const product=sel.productId ?? sel.product_id;
+    let candidates=sel.index!=null ? items.filter(i=>String(i.index)===String(sel.index)) : product!=null ? items.filter(i=>String(i.productId)===String(product)) : [];
+    if(candidates.length!==1) return {error:'invalid_refund_items'};
+    const i=candidates[0], q=Number(sel.quantity);
+    if ((product!=null && String(product)!==String(i.productId)) || used.has(i.index) || !Number.isSafeInteger(q) || q<=0 || q>i.quantity || i.pricePaise===null || i.pricePaise<=0) return {error:'invalid_refund_items'};
+    used.add(i.index);
+    const amount=i.pricePaise*q;
+    if(!Number.isSafeInteger(amount) || !Number.isSafeInteger(sum+amount)) return {error:'invalid_refund_amount'};
+    sum+=amount; picked.push({...i,quantity:q,totalPaise:amount});
+  }
+  return sum>0 && sum<=maximum ? {amount:sum,items:picked} : {error:'refund_amount_exceeds_available'};
+}
+
 /**
  * Calculate refund eligibility for a customer order
  */
@@ -33,11 +66,9 @@ export async function calculateOrderRefundEligibility(poolOrClient, { orderNumbe
   const { client, release } = await acquireClient(poolOrClient);
   try {
     const { rows: orderRows } = await client.query(
-      `SELECT co.*, po.razorpay_payment_id
+      `SELECT co.*
        FROM customer_orders co
-       LEFT JOIN payment_orders po ON (po.razorpay_order_id = co.razorpay_order_id OR po.customer_order_id = co.id)
-       WHERE co.order_number = $1 AND co.customer_id = $2
-       ORDER BY po.created_at DESC LIMIT 1`,
+       WHERE co.order_number = $1 AND co.customer_id = $2`,
       [orderNumber, customerId]
     );
 
@@ -49,7 +80,7 @@ export async function calculateOrderRefundEligibility(poolOrClient, { orderNumbe
     const totalPaise = Number(order.total_paise) || 0;
 
     // Check payment status
-    if (order.payment_status !== 'paid' && (!order.razorpay_payment_id || order.razorpay_payment_id.trim() === '')) {
+    if (order.payment_status !== 'paid') {
       return {
         eligible: false,
         orderNumber: order.order_number,
@@ -59,14 +90,29 @@ export async function calculateOrderRefundEligibility(poolOrClient, { orderNumbe
       };
     }
 
+    const { rows: captures } = await client.query(
+      `SELECT razorpay_payment_id, amount_paise FROM payment_orders
+       WHERE (customer_order_id = $1 OR (customer_order_id IS NULL AND razorpay_order_id = $2))
+       AND status = 'captured' AND currency = 'INR' AND amount_paise = $3
+       AND razorpay_payment_id IS NOT NULL`,
+      [order.id, order.razorpay_order_id ?? null, totalPaise]
+    );
+    if (captures.length !== 1 || !captures[0].razorpay_payment_id.startsWith('pay_')) {
+      return { eligible: false, error: 'payment_evidence_review_required', statusCode: 409,
+        message: 'A unique matching captured payment is required.' };
+    }
+    const paymentId = captures[0].razorpay_payment_id;
+
     // Previous refunds on this order
     const { rows: refundStats } = await client.query(
       `SELECT 
-         COALESCE(SUM(approved_amount_paise) FILTER (WHERE status IN ('approved', 'processed')), 0)::int as refunded_amount_paise,
-         COALESCE(SUM(requested_amount_paise) FILTER (WHERE status = 'pending'), 0)::int as pending_refund_paise
+         COALESCE(SUM(approved_amount_paise) FILTER (WHERE status = 'processed'), 0)::int as refunded_amount_paise,
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN requested_amount_paise
+                           ELSE COALESCE(approved_amount_paise, requested_amount_paise) END)
+                  FILTER (WHERE status IN ('pending', 'approved', 'processing')), 0)::int as pending_refund_paise
        FROM refund_requests
-       WHERE order_id = $1`,
-      [order.id]
+       WHERE order_id = $1 OR payment_id = $2`,
+      [order.id, paymentId]
     );
 
     const refundedPaise = refundStats[0]?.refunded_amount_paise || 0;
@@ -81,15 +127,7 @@ export async function calculateOrderRefundEligibility(poolOrClient, { orderNumbe
       try { rawItems = JSON.parse(order.items); } catch {}
     }
 
-    const items = rawItems.map((item, idx) => ({
-      index: idx,
-      productId: item.productId || item.product_id || item.id,
-      name: item.name || item.product_name || 'Item',
-      quantity: Number(item.quantity) || 1,
-      packSize: item.packSize || item.pack_size || item.size || null,
-      pricePaise: Number(item.pricePaise) || (Number(item.price) ? Math.round(Number(item.price) * 100) : 0),
-      totalPaise: (Number(item.pricePaise) || (Number(item.price) ? Math.round(Number(item.price) * 100) : 0)) * (Number(item.quantity) || 1)
-    }));
+    const items = normalizeRefundItems(rawItems);
 
     return {
       eligible: maxRefundablePaise > 0,
@@ -97,7 +135,7 @@ export async function calculateOrderRefundEligibility(poolOrClient, { orderNumbe
       orderNumber: order.order_number,
       orderStatus: order.order_status,
       paymentStatus: order.payment_status,
-      paymentId: order.razorpay_payment_id || null,
+      paymentId,
       totalPaise,
       totalAmount: totalPaise / 100,
       refundedPaise,
@@ -123,7 +161,9 @@ export async function createOrderRefundRequest(poolOrClient, {
   reasonCategory,
   reasonDetail = null,
   customerNotes = null,
-  selectedItems = null
+  selectedItems = null,
+  adminId = null,
+  requestKey = null
 }) {
   if (!VALID_REFUND_REASONS.includes(reasonCategory)) {
     return {
@@ -138,6 +178,30 @@ export async function createOrderRefundRequest(poolOrClient, {
   try {
     await client.query('BEGIN');
 
+    // Serialize all request creation for the same order before computing the balance.
+    const { rows: lockedOrders } = await client.query(
+      'SELECT id FROM customer_orders WHERE order_number = $1 AND customer_id = $2 FOR UPDATE',
+      [orderNumber, customerId]
+    );
+    if (!lockedOrders.length) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'order_not_found', statusCode:404 };
+    }
+    if (requestKey != null && (typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(requestKey))) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'invalid_request_key', statusCode:400 };
+    }
+    const idempotencyKey = requestKey
+      ? 'ord_ref_' + crypto.createHash('sha256').update(JSON.stringify([lockedOrders[0].id, adminId ?? 'customer', requestKey])).digest('hex')
+      : 'ord_ref_' + crypto.randomUUID();
+    if (requestKey) {
+      const { rows: existing } = await client.query('SELECT id, request_number, order_number, requested_amount_paise, status, reason_category, created_at FROM refund_requests WHERE idempotency_key = $1', [idempotencyKey]);
+      if (existing.length) {
+        const r = existing[0];
+        await client.query('COMMIT');
+        return { success:true, replayed:true, refundRequest:{ id:r.id, requestNumber:r.request_number, orderNumber:r.order_number, requestedAmount:r.requested_amount_paise/100, requestedAmountPaise:r.requested_amount_paise, status:r.status, reasonCategory:r.reason_category, createdAt:r.created_at } };
+      }
+    }
     const eligibility = await calculateOrderRefundEligibility(client, { orderNumber, customerId });
     if (!eligibility.eligible) {
       await client.query('ROLLBACK');
@@ -149,31 +213,24 @@ export async function createOrderRefundRequest(poolOrClient, {
       };
     }
 
-    // Determine requested amount
-    let requestedAmountPaise = eligibility.maxRefundablePaise;
-    let itemsPayload = eligibility.items;
-
-    if (Array.isArray(selectedItems) && selectedItems.length > 0) {
-      // Sum selected item values
-      let selectedSum = 0;
-      for (const sel of selectedItems) {
-        const itemQty = Number(sel.quantity) || 1;
-        const itemPrice = Number(sel.pricePaise) || 0;
-        selectedSum += itemQty * itemPrice;
-      }
-      if (selectedSum > 0) {
-        requestedAmountPaise = Math.min(selectedSum, eligibility.maxRefundablePaise);
-        itemsPayload = selectedItems;
-      }
-    }
-
-    if (requestedAmountPaise <= 0) {
+    if (eligibility.pendingPaise > 0) {
       await client.query('ROLLBACK');
-      return { success: false, error: 'invalid_refund_amount', message: 'Refund amount must be greater than zero.', statusCode: 400 };
+      return { success:false, error:'refund_already_pending', statusCode:409, message:'Resolve the existing refund request first.' };
     }
-
+    // Conservative: after an earlier settled refund, item-level history needs review
+    // before a second partial item refund. A full remaining-balance request is still bounded.
+    if (selectedItems != null && eligibility.refundedPaise > 0) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'partial_refund_review_required', statusCode:409 };
+    }
+    const selection = calculateSelectedRefund(eligibility.items, selectedItems, eligibility.maxRefundablePaise);
+    if (selection.error || !Number.isSafeInteger(selection.amount) || selection.amount <= 0) {
+      await client.query('ROLLBACK');
+      return { success:false, error:selection.error || 'invalid_refund_amount', statusCode:400 };
+    }
+    const requestedAmountPaise = selection.amount;
+    const itemsPayload = selection.items;
     const requestNumber = generateRefundRequestNumber('ord');
-    const idempotencyKey = `ord_ref_${eligibility.orderId}_${Date.now()}`;
 
     const { rows: refundRows } = await client.query(
       `INSERT INTO refund_requests (
@@ -185,7 +242,7 @@ export async function createOrderRefundRequest(poolOrClient, {
       RETURNING *`,
       [
         requestNumber, customerId, eligibility.orderId, eligibility.orderNumber,
-        eligibility.paymentId || 'manual_review', requestedAmountPaise, eligibility.maxRefundablePaise,
+        eligibility.paymentId, requestedAmountPaise, eligibility.maxRefundablePaise,
         reasonCategory, reasonDetail, customerNotes, JSON.stringify(itemsPayload), idempotencyKey
       ]
     );
@@ -195,8 +252,9 @@ export async function createOrderRefundRequest(poolOrClient, {
     // Record audit trail
     await client.query(
       `INSERT INTO refund_request_history (refund_request_id, previous_status, new_status, actor_type, actor_id, note)
-       VALUES ($1, NULL, 'pending', 'customer', $2, 'Order refund request submitted by customer')`,
-      [refund.id, customerId]
+       VALUES ($1, NULL, 'pending', $2, $3, $4)`,
+      [refund.id, adminId == null ? 'customer' : 'admin', adminId ?? customerId,
+        adminId == null ? 'Order refund request submitted by customer' : 'Order refund request submitted by administrator']
     );
 
     await client.query('COMMIT');
