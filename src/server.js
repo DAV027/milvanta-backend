@@ -70,6 +70,7 @@ import {
   createOrderRefundRequest,
   listAdminRefundRequests,
   approveRefundRequest,
+  reconcileRefundRequest,
   rejectRefundRequest
 } from './services/refundService.js';
 import {
@@ -4111,6 +4112,18 @@ app.post('/api/v1/admin/refunds/:id/approve', { preHandler: app.requireAdmin }, 
     return reply.code(result.statusCode || 400).send(result);
   }
   return reply.send(result);
+});
+
+// Operator-assisted reconciliation only: reads Razorpay, never initiates a refund.
+app.post('/api/v1/admin/refunds/:id/reconcile', { preHandler: app.requireAdmin }, async (request, reply) => {
+  if (!pool) return reply.code(503).send({ error:'database_not_configured' });
+  if (!request.customer?.is_admin) return reply.code(403).send({ error:'admin_session_required' });
+  const refundRequestId = Number(request.params.id);
+  if (!Number.isSafeInteger(refundRequestId) || refundRequestId <= 0) return reply.code(400).send({ error:'invalid_refund_id' });
+  const { gatewayRefundId } = request.body || {};
+  const result = await reconcileRefundRequest(pool, { refundRequestId, gatewayRefundId, adminId:request.customer.id, razorpayClient:razorpay });
+  reply.header('Cache-Control','no-store, private');
+  return reply.code(result.success ? 200 : (result.statusCode || 400)).send(result);
 });
 
 app.post('/api/v1/admin/refunds/:id/reject', { preHandler: app.requireAdmin }, async (request, reply) => {
