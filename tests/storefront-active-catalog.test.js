@@ -121,6 +121,11 @@ describe('active-catalog storefront contract', () => {
     assert.equal(h.navigation.find(x => x.dataset.categoryNav === 'Indian Pickles').hidden, true);
     assert.equal(h.navigation.find(x => x.dataset.categoryNav === 'Dairy Products').hidden, false);
 
+    const defaultCards = h.elements.get('#productCarousel').children;
+    assert.equal(defaultCards.length, 1, 'Default view shows Pure Fresh Milk');
+    assert.match(defaultCards[0].innerHTML, /Daily Subscription/);
+
+    vm.runInContext("state.selectedCategory = 'All'; state.viewMode = 'grid'; renderCatalog();", h.context);
     const cards = h.elements.get('#productCarousel').children;
     assert.equal(cards.length, 3);
     assert.match(cards[1].innerHTML, /card-round-cart-btn/);
@@ -152,6 +157,7 @@ describe('active-catalog storefront contract', () => {
     const paneer = h.context.window.products.find(p => p.id === 506);
     assert.equal(milk.isAvailable, false);
     assert.equal(paneer.isAvailable, undefined);
+    vm.runInContext("state.selectedCategory = 'All'; state.viewMode = 'grid'; renderCatalog();", h.context);
     const cards = h.elements.get('#productCarousel').children;
     assert.doesNotMatch(cards[0].innerHTML, /Capacity Full for Tomorrow|Sold Out for Tomorrow/);
     assert.match(cards[0].innerHTML, /Buy Once/);
