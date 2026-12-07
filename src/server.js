@@ -4036,6 +4036,7 @@ app.get('/api/v1/admin/refunds', { preHandler: app.requireAdmin }, async (reques
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const { status, requestType, limit, offset } = request.query || {};
 
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const result = await listAdminRefundRequests(pool, {
     status,
     requestType,
@@ -4043,7 +4044,20 @@ app.get('/api/v1/admin/refunds', { preHandler: app.requireAdmin }, async (reques
     offset
   });
 
-  return reply.send(result);
+  return reply.send({
+    ...result,
+    // Compatibility projection for the existing admin UI. Keep requests (camelCase).
+    refunds: result.requests.map(r => ({
+      id: r.id, request_number: r.requestNumber, request_type: r.requestType,
+      customer_id: r.customerId, customer_name: r.customerName,
+      customer_phone: r.customerPhone, customer_email: r.customerEmail,
+      payment_id: r.paymentId, order_id: r.orderId, order_number: r.orderNumber,
+      subscription_id: r.subscriptionId, requested_amount_paise: r.requestedAmountPaise,
+      calculated_eligible_amount_paise: r.calculatedEligiblePaise,
+      approved_amount_paise: r.approvedAmountPaise, reason_category: r.reasonCategory,
+      status: r.status, created_at: r.createdAt, reviewer_name: r.reviewerName
+    }))
+  });
 });
 
 app.post('/api/v1/admin/refunds/:id/approve', { preHandler: app.requireAdmin }, async (request, reply) => {
@@ -4619,9 +4633,36 @@ app.get('/api/v1/admin/orders/:orderNumber/details', { preHandler: app.requireAd
     [orderNumber]
   );
 
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  // Project historical amounts for display only. Never reprice from the live catalog.
+  const asNonnegativeInteger = value => {
+    if (value == null || value === '' || typeof value === 'boolean') return null;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const items = Array.isArray(order.items) ? order.items.map(item => {
+    if (!item || typeof item !== 'object') return item;
+    const unit = asNonnegativeInteger(item.unitPricePaise ?? item.unit_price_paise);
+    const quantity = asNonnegativeInteger(item.quantity);
+    const computed = unit != null && quantity != null && quantity > 0
+      ? asNonnegativeInteger(unit * quantity) : null;
+    const line = asNonnegativeInteger(item.lineTotalPaise ?? item.line_total_paise)
+      ?? computed;
+    return {
+      ...item,
+      name: item.name ?? item.productName ?? item.product_name,
+      unitPricePaise: unit,
+      lineTotalPaise: line,
+      pricePaise: line ?? item.pricePaise
+    };
+  }) : order.items;
   return reply.send({
-    order,
-    history,
+    order: { ...order, items },
+    history: history.map(h => ({
+      ...h,
+      order_status: h.new_status ?? h.order_status,
+      notes: h.note ?? h.notes
+    })),
     refunds
   });
 });
