@@ -223,6 +223,22 @@ describe('Milvanta Admin Operations Portal V2 Suite', () => {
     });
   });
 
+  it('returns compatible filtered refund pagination, including empty results', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/refunds?status=__not_a_real_status__&limit=5&offset=0',
+      headers: getAuthHeaders(adminToken)
+    });
+    assert.equal(res.statusCode, 200);
+    const data = res.json();
+    assert.deepEqual(data.requests, []);
+    assert.deepEqual(data.refunds, []);
+    assert.equal(data.total, 0);
+    assert.equal(data.limit, 5);
+    assert.equal(data.offset, 0);
+    assert.match(res.headers['cache-control'], /no-store/);
+  });
+
   describe('3. Milk Subscriptions Management & Details Drawer', () => {
     it('GET /api/v1/admin/subscriptions: returns enriched subscriptions with paid-through and remaining days', async () => {
       const res = await app.inject({
@@ -269,6 +285,103 @@ describe('Milvanta Admin Operations Portal V2 Suite', () => {
       assert.equal(data.order.order_number, testOrderNumber);
       assert.ok(Array.isArray(data.history));
       assert.ok(Array.isArray(data.refunds));
+      assert.equal(data.order.items[0].name, 'A2 Cow Ghee 500ml');
+      assert.equal(data.order.items[0].unitPricePaise, 150000);
+      assert.equal(data.order.items[0].lineTotalPaise, 150000);
+      assert.equal(data.order.items[0].pricePaise, 150000);
+    });
+  });
+
+  describe('Admin order payment evidence (read-only)', () => {
+    const details = () => app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/orders/${testOrderNumber}/details`,
+      headers: getAuthHeaders(adminToken)
+    });
+    it('does not infer capture from the paid order flag alone', async () => {
+      const res = await details();
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().payment.verificationStatus, 'review_required');
+      assert.equal(res.json().payment.capturedAmountPaise, null);
+    });
+
+    it('returns a verified linked capture, not a created payment attempt', async () => {
+      const { rows: [order] } = await pool.query(
+        'SELECT id FROM customer_orders WHERE order_number = $1', [testOrderNumber]
+      );
+      await pool.query(
+        `INSERT INTO payment_orders (razorpay_order_id, razorpay_payment_id, amount_paise, currency, status, customer_order_id, items)
+          VALUES ('order_admin_detail_capture', 'pay_admin_detail_capture', 155000, 'INR', 'captured', $1, '[]'::jsonb),
+                 ('order_admin_detail_created', NULL, 155000, 'INR', 'created', $1, '[]'::jsonb)`,
+        [order.id]
+      );
+      const res = await details();
+      assert.equal(res.statusCode, 200);
+      const { payment } = res.json();
+      assert.equal(payment.verificationStatus, 'verified_capture');
+      assert.equal(payment.paymentId, 'pay_admin_detail_capture');
+      assert.equal(payment.capturedAmountPaise, 155000);
+      assert.equal(payment.attempts.length, 2);
+      assert.match(res.headers['cache-control'], /no-store/);
+    });
+
+    it('requires an admin session and keeps refund creation disabled by default', async () => {
+      const url = `/api/v1/admin/orders/${testOrderNumber}/refund-request`;
+      const payload = {requestKey:'admin_refund_disabled_test',reasonCategory:'other',adminNotes:'Test only'};
+      const previous = process.env.ADMIN_REFUND_CREATE_ENABLED;
+      delete process.env.ADMIN_REFUND_CREATE_ENABLED;
+      try {
+        assert.equal((await app.inject({method:'POST',url,payload})).statusCode,401);
+        assert.equal((await app.inject({method:'POST',url,payload,headers:getAuthHeaders(customerToken)})).statusCode,403);
+        const disabled = await app.inject({method:'POST',url,payload,headers:getAuthHeaders(adminToken)});
+        assert.equal(disabled.statusCode,503);
+        assert.equal(disabled.json().error,'admin_refund_creation_disabled');
+        const el = await app.inject({method:'GET',url:url.replace('refund-request','refund-eligibility'),headers:getAuthHeaders(adminToken)});
+        assert.equal(el.statusCode,200);
+        assert.equal(el.json().adminRefundCreateEnabled,false);
+        assert.equal(el.json().maxRefundablePaise,155000);
+      } finally {
+        if(previous===undefined) delete process.env.ADMIN_REFUND_CREATE_ENABLED;
+        else process.env.ADMIN_REFUND_CREATE_ENABLED=previous;
+      }
+    });
+
+    it('creates only a pending request with the owner derived server-side and replays its key', async () => {
+      const url = `/api/v1/admin/orders/${testOrderNumber}/refund-request`;
+      const payload = {requestKey:'admin_refund_create_test',reasonCategory:'other',adminNotes:'Synthetic test',customerId:adminCustomerId,selectedItems:[{index:0,quantity:1,pricePaise:1}]};
+      const previous = process.env.ADMIN_REFUND_CREATE_ENABLED;
+      process.env.ADMIN_REFUND_CREATE_ENABLED='true';
+      try {
+        const first = await app.inject({method:'POST',url,payload,headers:getAuthHeaders(adminToken)});
+        assert.equal(first.statusCode,201);
+        assert.equal(first.json().refundRequest.status,'pending');
+        assert.equal(first.json().refundRequest.requestedAmountPaise,150000);
+        const second = await app.inject({method:'POST',url,payload,headers:getAuthHeaders(adminToken)});
+        assert.equal(second.statusCode,200);
+        assert.equal(second.json().replayed,true);
+        const {rows} = await pool.query('SELECT customer_id,status,gateway_refund_id FROM refund_requests WHERE id=$1',[first.json().refundRequest.id]);
+        assert.equal(String(rows[0].customer_id),String(regularCustomerId));
+        assert.equal(rows[0].status,'pending');
+        assert.equal(rows[0].gateway_refund_id,null);
+      } finally {
+        if(previous===undefined) delete process.env.ADMIN_REFUND_CREATE_ENABLED;
+        else process.env.ADMIN_REFUND_CREATE_ENABLED=previous;
+      }
+    });
+
+    it('flags ambiguous matching captures instead of selecting one silently', async () => {
+      const { rows: [order] } = await pool.query(
+        'SELECT id FROM customer_orders WHERE order_number = $1', [testOrderNumber]
+      );
+      await pool.query(
+        `INSERT INTO payment_orders (razorpay_order_id, razorpay_payment_id, amount_paise, currency, status, customer_order_id, items)
+          VALUES ('order_admin_detail_second', 'pay_admin_detail_second', 155000, 'INR', 'captured', $1, '[]'::jsonb)`,
+        [order.id]
+      );
+      const res = await details();
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().payment.verificationStatus, 'multiple_captures_review_required');
+      assert.equal(res.json().payment.paymentId, null);
     });
   });
 

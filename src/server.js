@@ -70,6 +70,7 @@ import {
   createOrderRefundRequest,
   listAdminRefundRequests,
   approveRefundRequest,
+  reconcileRefundRequest,
   rejectRefundRequest
 } from './services/refundService.js';
 import {
@@ -4014,7 +4015,7 @@ app.post('/api/v1/orders/:orderNumber/refund-request', { preHandler: app.authent
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const { orderNumber } = request.params;
   if (!orderNumber) return reply.code(400).send({ error: 'order_number_required' });
-  const { reasonCategory, reasonDetail, customerNotes, selectedItems } = request.body || {};
+  const { reasonCategory, reasonDetail, customerNotes, selectedItems, requestKey } = request.body || {};
 
   const result = await createOrderRefundRequest(pool, {
     orderNumber,
@@ -4022,20 +4023,51 @@ app.post('/api/v1/orders/:orderNumber/refund-request', { preHandler: app.authent
     reasonCategory,
     reasonDetail,
     customerNotes,
-    selectedItems
+    selectedItems,
+    requestKey
   });
 
   if (!result.success) {
     return reply.code(result.statusCode || 400).send(result);
   }
-  return reply.code(201).send(result);
+  return reply.code(result.replayed ? 200 : 201).send(result);
 });
 
 // ---------- Admin Refund Management Endpoints ----------
+// Administrator-created requests must use the authenticated administrator's identity.
+// Never accept a customer ID or an amount supplied by the browser.
+app.get('/api/v1/admin/orders/:orderNumber/refund-eligibility', { preHandler: app.requireAdmin }, async (request, reply) => {
+  if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
+  if (!request.customer?.is_admin) return reply.code(403).send({ error: 'admin_session_required' });
+  reply.header('Cache-Control', 'no-store, private');
+  const { rows } = await pool.query('SELECT customer_id FROM customer_orders WHERE order_number = $1', [request.params.orderNumber]);
+  if (!rows.length) return reply.code(404).send({ error: 'order_not_found' });
+  const eligibility = await calculateOrderRefundEligibility(pool, { orderNumber: request.params.orderNumber, customerId: rows[0].customer_id });
+  return reply.send({ ...eligibility, adminRefundCreateEnabled: process.env.ADMIN_REFUND_CREATE_ENABLED === 'true' });
+});
+
+app.post('/api/v1/admin/orders/:orderNumber/refund-request', { preHandler: app.requireAdmin }, async (request, reply) => {
+  if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
+  if (!request.customer?.is_admin) return reply.code(403).send({ error: 'admin_session_required' });
+  if (process.env.ADMIN_REFUND_CREATE_ENABLED !== 'true') return reply.code(503).send({ error: 'admin_refund_creation_disabled' });
+  const { reasonCategory, reasonDetail, adminNotes, selectedItems, requestKey } = request.body || {};
+  if (typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(requestKey)) return reply.code(400).send({ error: 'invalid_request_key' });
+  if (typeof adminNotes !== 'string' || !adminNotes.trim()) return reply.code(400).send({ error: 'admin_notes_required' });
+  const { rows } = await pool.query('SELECT customer_id FROM customer_orders WHERE order_number = $1', [request.params.orderNumber]);
+  if (!rows.length) return reply.code(404).send({ error: 'order_not_found' });
+  const result = await createOrderRefundRequest(pool, {
+    orderNumber: request.params.orderNumber, customerId: rows[0].customer_id,
+    reasonCategory, reasonDetail, customerNotes: null, selectedItems,
+    adminId: request.customer.id, adminNotes, requestKey
+  });
+  return reply.code(result.success ? (result.replayed ? 200 : 201) : (result.statusCode || 400)).send(result);
+});
+
 app.get('/api/v1/admin/refunds', { preHandler: app.requireAdmin }, async (request, reply) => {
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const { status, requestType, limit, offset } = request.query || {};
 
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const result = await listAdminRefundRequests(pool, {
     status,
     requestType,
@@ -4043,13 +4075,29 @@ app.get('/api/v1/admin/refunds', { preHandler: app.requireAdmin }, async (reques
     offset
   });
 
-  return reply.send(result);
+  return reply.send({
+    ...result,
+    // Compatibility projection for the existing admin UI. Keep requests (camelCase).
+    refunds: result.requests.map(r => ({
+      id: r.id, request_number: r.requestNumber, request_type: r.requestType,
+      customer_id: r.customerId, customer_name: r.customerName,
+      customer_phone: r.customerPhone, customer_email: r.customerEmail,
+      payment_id: r.paymentId, order_id: r.orderId, order_number: r.orderNumber,
+      subscription_id: r.subscriptionId, requested_amount_paise: r.requestedAmountPaise,
+      calculated_eligible_amount_paise: r.calculatedEligiblePaise,
+      approved_amount_paise: r.approvedAmountPaise, reason_category: r.reasonCategory,
+      status: r.status, created_at: r.createdAt, reviewer_name: r.reviewerName
+    }))
+  });
 });
 
 app.post('/api/v1/admin/refunds/:id/approve', { preHandler: app.requireAdmin }, async (request, reply) => {
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const refundId = Number(request.params.id);
   if (!Number.isSafeInteger(refundId) || refundId <= 0) return reply.code(400).send({ error: 'invalid_refund_id' });
+  if (!request.customer?.is_admin) return reply.code(403).send({ error: 'admin_session_required' });
+  // Keep money movement explicitly disabled until sandbox and reconciliation tests pass.
+  if (process.env.ADMIN_REFUND_EXECUTION_ENABLED !== 'true') return reply.code(503).send({ error: 'refund_execution_disabled' });
   const { approvedAmountPaise, adminNotes } = request.body || {};
 
   const result = await approveRefundRequest(pool, {
@@ -4064,6 +4112,18 @@ app.post('/api/v1/admin/refunds/:id/approve', { preHandler: app.requireAdmin }, 
     return reply.code(result.statusCode || 400).send(result);
   }
   return reply.send(result);
+});
+
+// Operator-assisted reconciliation only: reads Razorpay, never initiates a refund.
+app.post('/api/v1/admin/refunds/:id/reconcile', { preHandler: app.requireAdmin }, async (request, reply) => {
+  if (!pool) return reply.code(503).send({ error:'database_not_configured' });
+  if (!request.customer?.is_admin) return reply.code(403).send({ error:'admin_session_required' });
+  const refundRequestId = Number(request.params.id);
+  if (!Number.isSafeInteger(refundRequestId) || refundRequestId <= 0) return reply.code(400).send({ error:'invalid_refund_id' });
+  const { gatewayRefundId } = request.body || {};
+  const result = await reconcileRefundRequest(pool, { refundRequestId, gatewayRefundId, adminId:request.customer.id, razorpayClient:razorpay });
+  reply.header('Cache-Control','no-store, private');
+  return reply.code(result.success ? 200 : (result.statusCode || 400)).send(result);
 });
 
 app.post('/api/v1/admin/refunds/:id/reject', { preHandler: app.requireAdmin }, async (request, reply) => {
@@ -4619,9 +4679,72 @@ app.get('/api/v1/admin/orders/:orderNumber/details', { preHandler: app.requireAd
     [orderNumber]
   );
 
+  // Read persisted gateway evidence, not payment IDs supplied by the browser.
+  // Legacy payment rows may lack customer_order_id; never borrow rows linked to another order.
+  const { rows: paymentAttempts } = await pool.query(
+    `SELECT razorpay_order_id, razorpay_payment_id, amount_paise, currency, status, created_at, updated_at
+     FROM payment_orders
+     WHERE customer_order_id = $1
+        OR (customer_order_id IS NULL AND razorpay_order_id = $2)
+     ORDER BY created_at DESC, razorpay_order_id DESC`,
+    [order.id, order.razorpay_order_id ?? null]
+  );
+  const matchingCaptures = paymentAttempts.filter(p =>
+    p.status === 'captured' && typeof p.razorpay_payment_id === 'string' &&
+    p.razorpay_payment_id.startsWith('pay_') && p.currency === 'INR' &&
+    Number(p.amount_paise) === Number(order.total_paise)
+  );
+  const captured = matchingCaptures.length === 1 ? matchingCaptures[0] : null;
+  const payment = {
+    verificationStatus: matchingCaptures.length > 1 ? 'multiple_captures_review_required'
+      : captured ? 'verified_capture'
+      : paymentAttempts.some(p => p.status === 'captured') || ['paid', 'refunded'].includes(order.payment_status)
+        ? 'review_required' : 'not_captured',
+    orderPaymentStatus: order.payment_status,
+    gateway: 'razorpay',
+    paymentId: captured?.razorpay_payment_id ?? null,
+    gatewayOrderId: captured?.razorpay_order_id ?? order.razorpay_order_id ?? null,
+    capturedAmountPaise: captured ? Number(captured.amount_paise) : null,
+    currency: captured?.currency ?? null,
+    evidenceUpdatedAt: captured?.updated_at ?? null,
+    attempts: paymentAttempts.map(p => ({
+      gatewayOrderId: p.razorpay_order_id, paymentId: p.razorpay_payment_id,
+      amountPaise: Number(p.amount_paise), currency: p.currency, status: p.status,
+      createdAt: p.created_at, updatedAt: p.updated_at
+    }))
+  };
+
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  // Project historical amounts for display only. Never reprice from the live catalog.
+  const asNonnegativeInteger = value => {
+    if (value == null || value === '' || typeof value === 'boolean') return null;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const items = Array.isArray(order.items) ? order.items.map(item => {
+    if (!item || typeof item !== 'object') return item;
+    const unit = asNonnegativeInteger(item.unitPricePaise ?? item.unit_price_paise);
+    const quantity = asNonnegativeInteger(item.quantity);
+    const computed = unit != null && quantity != null && quantity > 0
+      ? asNonnegativeInteger(unit * quantity) : null;
+    const line = asNonnegativeInteger(item.lineTotalPaise ?? item.line_total_paise)
+      ?? computed;
+    return {
+      ...item,
+      name: item.name ?? item.productName ?? item.product_name,
+      unitPricePaise: unit,
+      lineTotalPaise: line,
+      pricePaise: line ?? item.pricePaise
+    };
+  }) : order.items;
   return reply.send({
-    order,
-    history,
+    order: { ...order, items },
+    payment,
+    history: history.map(h => ({
+      ...h,
+      order_status: h.new_status ?? h.order_status,
+      notes: h.note ?? h.notes
+    })),
     refunds
   });
 });
@@ -5725,25 +5848,49 @@ app.post('/api/v1/payments/webhook', async (request, reply) => {
         }
       }
 
-      // C. Razorpay Refund Lifecycle Events
+      // Match a single refund, never every refund sharing the original payment.
       if (['refund.processed', 'refund.failed'].includes(eventName)) {
-        const refundEntity = request.body?.payload?.refund?.entity;
-        if (refundEntity?.id) {
-          const newStatus = eventName === 'refund.processed' ? 'processed' : 'failed';
-          const updateRes = await client.query(
-            `UPDATE refund_requests
-             SET status = $2, gateway_refund_id = $1, gateway_response = $3::jsonb, updated_at = NOW()
-             WHERE gateway_refund_id = $1 OR payment_id = $4
-             RETURNING id, status, customer_id, subscription_id`,
-            [refundEntity.id, newStatus, JSON.stringify(refundEntity), refundEntity.payment_id]
+        const entity = request.body?.payload?.refund?.entity;
+        const status = eventName === 'refund.processed' ? 'processed' : 'failed';
+        if (entity?.id && entity.payment_id && entity.currency === 'INR' && Number.isSafeInteger(entity.amount) && entity.amount > 0 && entity.status === status) {
+          const { rows: matching } = await client.query(
+            `SELECT id, status, order_id, subscription_id, customer_id, payment_id, approved_amount_paise
+               FROM refund_requests WHERE gateway_refund_id = $1 AND payment_id = $2
+               AND approved_amount_paise = $3 AND currency = $4 FOR UPDATE`,
+            [entity.id, entity.payment_id, entity.amount, entity.currency]
           );
-          if (updateRes.rows.length > 0) {
-            const rf = updateRes.rows[0];
+          if (matching.length === 1 && ['processing','approved'].includes(matching[0].status)) {
+            const rf = matching[0];
+            await client.query(
+              `UPDATE refund_requests SET status = $2, gateway_response = $3::jsonb,
+                 failure_reason = CASE WHEN $2 = 'failed' THEN 'Gateway confirmed refund failure' ELSE NULL END,
+                 updated_at = NOW() WHERE id = $1`,
+              [rf.id, status, JSON.stringify(entity)]
+            );
             await client.query(
               `INSERT INTO refund_request_history (refund_request_id, previous_status, new_status, actor_type, note, payload)
-               VALUES ($1, $2, $3, 'webhook', $4, $5::jsonb)`,
-              [rf.id, rf.status, newStatus, `Razorpay webhook ${eventName}`, JSON.stringify(refundEntity)]
+                 VALUES ($1, $2, $3, 'webhook', $4, $5::jsonb)`,
+              [rf.id, rf.status, status, `Razorpay webhook ${eventName}`, JSON.stringify(entity)]
             );
+            if (status === 'processed' && rf.order_id) {
+              await client.query(
+                `UPDATE customer_orders co SET payment_status = 'refunded', updated_at = NOW()
+                   WHERE co.id = $1 AND co.payment_status = 'paid'
+                     AND co.total_paise <= (SELECT COALESCE(SUM(approved_amount_paise),0)
+                       FROM refund_requests WHERE order_id = co.id AND status = 'processed')`,
+                [rf.order_id]
+              );
+            }
+            if (status === 'processed' && rf.subscription_id) {
+              await client.query(
+                `INSERT INTO subscription_entitlement_ledger
+                  (subscription_id, customer_id, entry_type, days_delta, amount_paise, payment_id, refund_request_id, notes)
+                  VALUES ($1,$2,'refund_settled',0,$3,$4,$5,'Gateway confirmed refund settlement')`,
+                [rf.subscription_id, rf.customer_id, rf.approved_amount_paise, rf.payment_id, rf.id]
+              );
+            }
+          } else if (matching.length !== 1) {
+            request.log.warn({ refundId: entity.id }, 'Unmatched or ambiguous refund event; reconciliation required');
           }
         }
       }
@@ -5860,9 +6007,15 @@ app.post('/api/v1/payments/webhook', async (request, reply) => {
             const currNotes = typeof currentSub?.notes === 'object' && currentSub?.notes !== null ? currentSub.notes : {};
 
             const startDate = currNotes.startDate || (currentSub?.created_at ? formatDateYMD(new Date(currentSub.created_at)) : null);
+            const gatewayEndYMD = (subEntity.current_end && Number.isFinite(Number(subEntity.current_end)) && Number(subEntity.current_end) > 0)
+              ? new Date(Number(subEntity.current_end) * 1000).toISOString().slice(0, 10)
+              : null;
+            const effectivePaidThroughInput = (gatewayEndYMD && (!currNotes.paidThroughDate || gatewayEndYMD > currNotes.paidThroughDate))
+              ? gatewayEndYMD
+              : currNotes.paidThroughDate;
             const paidThroughYMD = derivePaidThroughDate({
               startDate,
-              paidThroughDate: currNotes.paidThroughDate,
+              paidThroughDate: effectivePaidThroughInput,
               current_end: subEntity.current_end,
               cost_per_day_paise: currentSub?.cost_per_day_paise,
               total_amount_paise: currentSub?.total_amount_paise,

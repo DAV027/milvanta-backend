@@ -33,7 +33,7 @@ assertTestDatabaseConfigured();
 const setup = await setupDisposableTestSchema();
 const pool = setup.pool;
 
-const { app, razorpay, startServer, stopServer } = await import('../src/server.js');
+const { app, pool: serverPool, razorpay, startServer, stopServer } = await import('../src/server.js');
 const emailModule = await import('../src/email.js');
 
 describe('MILVANTA TRANSACTIONAL EMAIL RELIABILITY & OUTBOX HARDENING', () => {
@@ -115,7 +115,9 @@ describe('MILVANTA TRANSACTIONAL EMAIL RELIABILITY & OUTBOX HARDENING', () => {
   });
 
   after(async () => {
+    await stopServer().catch(() => {});
     emailModule.stopEmailOutboxWorker();
+    await serverPool?.end().catch(() => {});
     if (setup?.cleanup) await setup.cleanup();
   });
 
@@ -1094,33 +1096,49 @@ describe('MILVANTA TRANSACTIONAL EMAIL RELIABILITY & OUTBOX HARDENING', () => {
   // 23. PRODUCTION-STYLE SERVER BOOTSTRAP & STARTUP RECOVERY PASS
   // =========================================================================
   it('23. Real production server bootstrap starts outbox worker, processes pending jobs, and shuts down cleanly', async () => {
-    // Insert a pending outbox item before server starts
-    const { rows: [pendingItem] } = await pool.query(
-      `INSERT INTO email_outbox (
-         event_key, email_type, recipient_type, recipient_email,
-         payload, status
-       ) VALUES ($1, 'order_confirmation', 'customer', $2, '{}'::jsonb, 'pending')
-       RETURNING *`,
-      [`boot_test_${Date.now()}`, customerEmail]
-    );
+    const prevResendKey = process.env.RESEND_API_KEY;
+    const prevFetch = globalThis.fetch;
+    process.env.RESEND_API_KEY = 're_test_bootstrap_mock_key';
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes('api.resend.com')) {
+        return new Response(JSON.stringify({ id: `resend_boot_${Date.now()}` }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      return prevFetch(url, opts);
+    };
+    try {
+      // Insert a pending outbox item before server starts
+      const { rows: [pendingItem] } = await pool.query(
+        `INSERT INTO email_outbox (
+           event_key, email_type, recipient_type, recipient_email,
+           payload, status
+         ) VALUES ($1, 'order_confirmation', 'customer', $2, '{}'::jsonb, 'pending')
+         RETURNING *`,
+        [`boot_test_${Date.now()}`, customerEmail]
+      );
 
-    // Bootstrap server on ephemeral port (port 0)
-    const { address, emailWorker } = await startServer(0, '127.0.0.1');
-    assert.ok(address, 'Server must return listening address');
-    assert.ok(emailWorker, 'Server must start background email outbox worker');
-    assert.ok(emailWorker.workerId, 'Email outbox worker must have an active workerId');
+      // Bootstrap server on ephemeral port (port 0)
+      const { address, emailWorker } = await startServer(0, '127.0.0.1');
+      assert.ok(address, 'Server must return listening address');
+      assert.ok(emailWorker, 'Server must start background email outbox worker');
+      assert.ok(emailWorker.workerId, 'Email outbox worker must have an active workerId');
 
-    // Allow brief interval for initial startup recovery pass to process pendingItem
-    await new Promise(r => setTimeout(r, 600));
+      // Allow brief interval for initial startup recovery pass to process pendingItem
+      await new Promise(r => setTimeout(r, 600));
 
-    // Verify pending item was claimed/processed by startup pass
-    const { rows: [checkedItem] } = await pool.query(
-      'SELECT status FROM email_outbox WHERE id = $1',
-      [pendingItem.id]
-    );
-    assert.ok(['processing', 'sent', 'delivered'].includes(checkedItem.status), `Item status should be processed from pending, got ${checkedItem.status}`);
-
-    // Clean shutdown
-    await stopServer();
+      // Verify pending item was claimed/processed by startup pass
+      const { rows: [checkedItem] } = await pool.query(
+        'SELECT status FROM email_outbox WHERE id = $1',
+        [pendingItem.id]
+      );
+      assert.ok(['processing', 'sent', 'delivered'].includes(checkedItem.status), `Item status should be processed from pending, got ${checkedItem.status}`);
+    } finally {
+      await stopServer();
+      globalThis.fetch = prevFetch;
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
+    }
   });
 });

@@ -29,9 +29,12 @@ import {
 } from '../src/services/subscriptionService.js';
 import {
   calculateOrderRefundEligibility,
+  normalizeRefundItems,
+  calculateSelectedRefund,
   createOrderRefundRequest,
   listAdminRefundRequests,
   approveRefundRequest,
+  reconcileRefundRequest,
   rejectRefundRequest
 } from '../src/services/refundService.js';
 import { generateDailyDeliveries } from '../src/services/deliveryEngine.js';
@@ -387,6 +390,16 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       assert.strictEqual(el.items.length, 2);
     });
 
+    it('uses only stored order amounts and rejects invalid or duplicated lines', () => {
+      const items = normalizeRefundItems([{productId:1, quantity:2, unitPricePaise:6000, lineTotalPaise:12000}]);
+      assert.equal(calculateSelectedRefund(items,[{index:0,quantity:1,pricePaise:999999}],12000).amount,6000);
+      assert.ok(calculateSelectedRefund(items,[{index:0,quantity:1},{index:0,quantity:1}],12000).error);
+      assert.ok(calculateSelectedRefund(items,[{index:0,quantity:3}],12000).error);
+      assert.ok(calculateSelectedRefund(items,[{index:0,quantity:2}],10000).error);
+      assert.ok(calculateSelectedRefund(items,[],12000).error);
+      assert.equal(calculateSelectedRefund(items,null,12000).amount,12000);
+    });
+
     it('creates partial order refund request for specific damaged item', async () => {
       const reqRes = await createOrderRefundRequest(pool, {
         orderNumber: testOrderNumber,
@@ -394,8 +407,9 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
         reasonCategory: 'damaged_item',
         reasonDetail: 'Glass jar seal broken during courier delivery',
         customerNotes: 'Jar was leaking on arrival',
+        requestKey: 'order_refund_test_001',
         selectedItems: [
-          { productId: 10, name: 'Bespoke Mango Pickle (500g)', quantity: 1, pricePaise: 45000 }
+          { productId: 10, name: 'Bespoke Mango Pickle (500g)', quantity: 1, pricePaise: 999999 }
         ]
       });
 
@@ -409,6 +423,20 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       const { rows: rfRows } = await pool.query('SELECT * FROM refund_requests WHERE id = $1', [reqRes.refundRequest.id]);
       assert.strictEqual(rfRows[0].request_type, 'order');
       assert.strictEqual(rfRows[0].payment_id, 'pay_test_order_789');
+    });
+
+    it('replays a request key and blocks concurrent new requests while one is pending', async () => {
+      const base = {orderNumber:testOrderNumber, customerId, reasonCategory:'damaged_item', selectedItems:[{productId:10,quantity:1}]};
+      const replay = await createOrderRefundRequest(pool,{...base,requestKey:'order_refund_test_001'});
+      assert.equal(replay.success,true);
+      assert.equal(replay.replayed,true);
+      const results = await Promise.all([
+        createOrderRefundRequest(pool,{...base,requestKey:'order_refund_test_002'}),
+        createOrderRefundRequest(pool,{...base,requestKey:'order_refund_test_003'})
+      ]);
+      for(const result of results) assert.equal(result.error,'refund_already_pending');
+      const {rows} = await pool.query('SELECT COUNT(*)::int AS count FROM refund_requests WHERE order_id=$1',[testOrderId]);
+      assert.equal(rows[0].count,1);
     });
 
     it('subsequent eligibility calculation decrements pending refund from available balance', async () => {
@@ -474,6 +502,7 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       let rzpRefundCalledWith = null;
       const mockRazorpay = {
         payments: {
+          fetch: async (paymentId) => ({id:paymentId,currency:'INR',status:'captured',amount:300000,amount_refunded:0}),
           refund: async (paymentId, payload) => {
             rzpRefundCalledWith = { paymentId, payload };
             return {
@@ -520,6 +549,43 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       );
       assert.strictEqual(ledgerDb.length, 1);
       assert.strictEqual(ledgerDb[0].amount_paise, 200000);
+    });
+
+    it('rechecks live balance and reconciles an uncertain refund without issuing it twice', async () => {
+      const created = await createOrderRefundRequest(pool,{
+        orderNumber:testOrderNumber, customerId, reasonCategory:'quality_issue',
+        requestKey:'refund_reconcile_test_001',selectedItems:[{productId:10,quantity:1}]
+      });
+      assert.equal(created.success,true);
+      const id=created.refundRequest.id;
+      const reference=created.refundRequest.requestNumber;
+      let calls=0;
+      const payment=(amount_refunded)=>({id:'pay_test_order_789',currency:'INR',status:'captured',amount:80000,amount_refunded});
+      const mock={payments:{
+        fetch:async()=>payment(79000),
+        refund:async()=>{calls++;throw Error('simulated gateway timeout');},
+        fetchRefund:async()=>({id:'rfnd_recovery_test',payment_id:'pay_test_order_789',amount:45000,currency:'INR',status:'processed',receipt:reference})
+      }};
+      const blocked=await approveRefundRequest(pool,{refundRequestId:id,adminId,razorpayClient:mock});
+      assert.equal(blocked.error,'refund_amount_exceeds_current_balance');
+      assert.equal(calls,0);
+      mock.payments.fetch=async()=>payment(0);
+      const uncertain=await approveRefundRequest(pool,{refundRequestId:id,adminId,razorpayClient:mock});
+      assert.equal(uncertain.error,'refund_reconciliation_required');
+      assert.equal(calls,1);
+      const wrong=await reconcileRefundRequest(pool,{refundRequestId:id,adminId,gatewayRefundId:'rfnd_wrong',razorpayClient:mock});
+      assert.equal(wrong.error,'gateway_refund_evidence_mismatch');
+      const recovered=await reconcileRefundRequest(pool,{refundRequestId:id,adminId,gatewayRefundId:'rfnd_recovery_test',razorpayClient:mock});
+      assert.equal(recovered.success,true);
+      assert.equal(recovered.status,'processed');
+      const replay=await reconcileRefundRequest(pool,{refundRequestId:id,adminId,gatewayRefundId:'rfnd_recovery_test',razorpayClient:mock});
+      assert.equal(replay.replayed,true);
+      const duplicate=await approveRefundRequest(pool,{refundRequestId:id,adminId,razorpayClient:mock});
+      assert.equal(duplicate.error,'already_reviewed');
+      assert.equal(calls,1);
+      const {rows:[row]}=await pool.query('SELECT status,gateway_refund_id FROM refund_requests WHERE id=$1',[id]);
+      assert.equal(row.status,'processed');
+      assert.equal(row.gateway_refund_id,'rfnd_recovery_test');
     });
 
     it('prevents double-refund on an already processed request', async () => {

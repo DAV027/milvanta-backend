@@ -131,7 +131,12 @@ test('activation requires paid entitlement, duplicate event keys shared between 
   const p=await pool.query("INSERT INTO products(name,category,price_paise,selling_unit,image_url) VALUES('Milk','Milk',10000,'1 Litre','assets/milk.jpg') RETURNING id");
   const {rows}=await pool.query(`INSERT INTO customer_subscriptions(customer_id,plan_type,product_id,product_name,quantity,cost_per_day_paise,total_amount_paise,status,notes) VALUES($1,'daily',$2,'Milk','1 Litre',10000,300000,'active','{}') RETURNING id`,[customer.id,p.rows[0].id]);const id=rows[0].id;
   assert.equal((await queuePaidSubscriptionActivation(pool,id)).queued,false);
-  await pool.query(`UPDATE customer_subscriptions SET notes='{"lastPaymentId":"pay_valid","fulfillmentEntitled":true,"startDate":"2026-10-23"}' WHERE id=$1`,[id]);
+  const todayYMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const paidThroughYMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 30 * 86400000));
+  await pool.query(
+    `UPDATE customer_subscriptions SET notes = jsonb_build_object('lastPaymentId', 'pay_valid', 'fulfillmentEntitled', true, 'startDate', $2::text, 'paidThroughDate', $3::text) WHERE id = $1`,
+    [id, todayYMD, paidThroughYMD]
+  );
   assert.equal((await queuePaidSubscriptionActivation(pool,id)).queued,true);
   assert.equal((await queuePaidSubscriptionActivation(pool,id)).duplicate,true);
 });
