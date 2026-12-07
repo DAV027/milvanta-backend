@@ -92,6 +92,19 @@ describe('Admin Dashboard UX v2 Contracts', () => {
     assert.ok(incomplete.missingFields.includes('pincode'));
   });
 
+  it('maps payment verification statuses accurately and keeps admin refund creation disabled', () => {
+    assert.ok(adminHtml.includes('const ADMIN_REFUND_CREATE_ENABLED = false;'), 'Admin refund creation must stay disabled behind feature flag');
+    const ctx = { humanizeStatus: (s) => String(s || '').replace(/_/g, ' ') };
+    vm.createContext(ctx);
+    vm.runInContext(extract('      function mapVerificationStatus(pmt, order) {', '      function makeCopyButton(') + '\nglobalThis.mapVer = mapVerificationStatus;', ctx);
+
+    assert.equal(ctx.mapVer({ verificationStatus: 'verified_capture' }, {}).label, 'Verified Captured Payment');
+    assert.equal(ctx.mapVer({ verificationStatus: 'multiple_captures_review_required' }, {}).label, 'Multiple Captured Payments · Review Required');
+    assert.equal(ctx.mapVer({ verificationStatus: 'review_required' }, { payment_status: 'paid' }).label, 'Payment Review Required');
+    assert.equal(ctx.mapVer({ verificationStatus: 'not_captured' }, { payment_status: 'failed' }).label, 'Failed Payment Attempt');
+    assert.equal(ctx.mapVer({ verificationStatus: 'not_captured' }, { payment_status: 'expired' }).label, 'Expired Payment');
+  });
+
   it('fixes refund pagination (Showing 0 refunds on empty, accurate range on non-empty, never NaN)', () => {
     const elements = new Map();
     const mk = () => ({ textContent: '', disabled: false });

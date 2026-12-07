@@ -53,13 +53,18 @@
 html, body {
   margin: 0;
   padding: 0;
+  min-height: 100%;
   background: var(--admin-bg);
   color: var(--admin-text);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+body.nav-drawer-open {
+  overflow: hidden;
 }
 
 .hidden {
@@ -87,8 +92,10 @@ textarea:focus-visible {
    TOP HEADER BAR
    ============================================================================ */
 .admin-navbar {
-  position: sticky;
+  position: fixed;
   top: 0;
+  left: 0;
+  right: 0;
   z-index: 40;
   height: var(--topbar-height);
   background: var(--admin-card);
@@ -345,11 +352,12 @@ textarea:focus-visible {
    AUTH GATE
    ============================================================================ */
 .auth-gate-wrapper {
-  min-height: calc(100vh - var(--topbar-height));
+  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px 16px;
+  padding: calc(var(--topbar-height) + 24px) 16px 24px;
 }
 
 .auth-card {
@@ -538,11 +546,13 @@ textarea:focus-visible {
 }
 
 /* ============================================================================
-   LAYOUT SHELL (DARK SIDEBAR + MAIN CONTENT)
+   LAYOUT SHELL (VIEWPORT-LOCKED HEADER & SIDEBAR + MAIN CONTENT)
    ============================================================================ */
 .admin-layout-wrapper {
   display: flex;
-  min-height: calc(100vh - var(--topbar-height));
+  padding-top: var(--topbar-height);
+  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
 }
 
@@ -554,16 +564,35 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   padding: 14px 10px;
-  transition: width 0.2s ease;
-  position: sticky;
+  transition: width 0.2s ease, transform 0.22s ease;
+  position: fixed;
   top: var(--topbar-height);
+  left: 0;
+  bottom: 0;
   height: calc(100vh - var(--topbar-height));
+  height: calc(100dvh - var(--topbar-height));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 35;
 }
 
 .admin-sidebar.collapsed {
   width: var(--sidebar-collapsed-width);
   padding: 14px 8px;
+}
+
+.admin-main-content {
+  flex: 1;
+  min-width: 0;
+  margin-left: var(--sidebar-width);
+  width: calc(100% - var(--sidebar-width));
+  padding: 20px 24px 36px;
+  transition: margin-left 0.2s ease, width 0.2s ease;
+}
+
+.admin-sidebar.collapsed ~ .admin-main-content {
+  margin-left: var(--sidebar-collapsed-width);
+  width: calc(100% - var(--sidebar-collapsed-width));
 }
 
 .admin-sidebar.collapsed .nav-section-label,
@@ -708,12 +737,6 @@ textarea:focus-visible {
   inset: 0;
   background: rgba(15, 23, 42, 0.45);
   z-index: 45;
-}
-
-.admin-main-content {
-  flex: 1;
-  min-width: 0;
-  padding: 20px 24px 36px;
 }
 
 /* ============================================================================
@@ -1621,12 +1644,53 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+/* Mobile Cards Container (Orders & Subscriptions on <= 768px) */
+.mobile-cards-list {
+  display: none;
+}
+
+.mobile-op-card {
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius);
+  background: var(--admin-card);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mobile-op-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mobile-op-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--admin-text-secondary);
+}
+
+.mobile-op-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--admin-border-subtle);
+}
+
 /* ============================================================================
    RESPONSIVE BREAKPOINTS (TABLET <= 1024px, MOBILE <= 768px)
    ============================================================================ */
 @media (max-width: 1024px) {
   .btn-sidebar-toggle {
     display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .admin-sidebar {
@@ -1635,14 +1699,27 @@ textarea:focus-visible {
     left: 0;
     bottom: 0;
     height: 100vh;
+    height: 100dvh;
+    padding-top: max(14px, env(safe-area-inset-top));
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
     z-index: 50;
     transform: translateX(-100%);
-    transition: transform 0.22s ease;
-    width: 260px;
+    width: 272px;
+  }
+
+  .admin-sidebar.collapsed {
+    width: 272px;
+    padding: 14px 10px;
   }
 
   .admin-sidebar.mobile-open {
     transform: translateX(0);
+  }
+
+  .admin-main-content,
+  .admin-sidebar.collapsed ~ .admin-main-content {
+    margin-left: 0;
+    width: 100%;
   }
 
   .sidebar-drawer-header {
@@ -1662,16 +1739,10 @@ textarea:focus-visible {
   }
 }
 
-@media (max-width: 520px) {
-  .topbar-section-title {
-    display: none;
-  }
-}
-
 @media (max-width: 768px) {
   .admin-navbar {
-    padding: 0 12px;
-    gap: 8px;
+    padding: 0 10px;
+    gap: 6px;
   }
 
   .admin-brand .brand-wordmark,
@@ -1682,11 +1753,12 @@ textarea:focus-visible {
   }
 
   .admin-main-content {
-    padding: 14px 12px 28px;
+    padding: 12px 10px 28px;
   }
 
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
 
   .milk-metrics-grid {
@@ -1695,6 +1767,7 @@ textarea:focus-visible {
 
   .search-input {
     width: 100%;
+    min-height: 42px;
   }
 
   .search-wrap {
@@ -1707,9 +1780,48 @@ textarea:focus-visible {
 
   .detail-drawer {
     width: 100vw;
+    max-width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .btn {
-    min-height: 38px;
+  .btn,
+  .btn-close-modal,
+  .tab-btn,
+  .date-seg-btn,
+  .form-input,
+  .form-select {
+    min-height: 44px;
+  }
+
+  .btn-sm {
+    min-height: 40px;
+  }
+
+  /* Switch Orders & Subscriptions dense tables to readable mobile cards */
+  #ordersSection .table-scroll,
+  #subscriptionsSection .table-scroll {
+    display: none;
+  }
+
+  #ordersSection .mobile-cards-list,
+  #subscriptionsSection .mobile-cards-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar-section-title {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .kpi-grid {
+    grid-template-columns: 1fr;
   }
 }

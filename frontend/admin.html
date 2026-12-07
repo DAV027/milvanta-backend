@@ -478,6 +478,7 @@
               <tbody id="ordersTableBody"></tbody>
             </table>
           </div>
+          <div class="mobile-cards-list" id="ordersMobileCards"></div>
 
           <div class="pagination-bar">
             <span id="ordersPaginationInfo">Showing 0 orders</span>
@@ -538,6 +539,7 @@
               <tbody id="subsTableBody"></tbody>
             </table>
           </div>
+          <div class="mobile-cards-list" id="subsMobileCards"></div>
 
           <div class="pagination-bar">
             <span id="subsPaginationInfo">Showing 0 subscriptions</span>
@@ -910,6 +912,7 @@
 
       const API_BASE = (window.MILVANTA_API_URL || 'https://milvanta-backend.onrender.com').replace(/\/$/, '');
       const ADMIN_TOKEN_KEY = 'milvanta-admin-token';
+      const ADMIN_REFUND_CREATE_ENABLED = false; // Disabled until verified admin refund creation endpoint is audited
       let currentToken = sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
       let adminAuthEpoch = 0;
       let adminLoginInFlight = false;
@@ -1529,6 +1532,7 @@
         // Close mobile sidebar drawer if open
         document.getElementById('adminSidebar')?.classList.remove('mobile-open');
         document.getElementById('sidebarBackdrop')?.classList.add('hidden');
+        document.body.classList.remove('nav-drawer-open');
 
         refreshManager.executeSync(false);
       }
@@ -1990,12 +1994,15 @@
 
       function renderOrdersTable(rows) {
         const tbody = document.getElementById('ordersTableBody');
+        const mobileList = document.getElementById('ordersMobileCards');
         const info = document.getElementById('ordersPaginationInfo');
         const prev = document.getElementById('btnOrdersPrev');
         const next = document.getElementById('btnOrdersNext');
         empty(tbody);
+        if (mobileList) empty(mobileList);
         if (!rows.length) {
           tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'No orders match the current filter.' })]));
+          if (mobileList) mobileList.appendChild(el('div', { className: 'empty-state', textContent: 'No orders match the current filter.' }));
           info.textContent = 'Showing 0 orders';
           prev.disabled = true;
           next.disabled = true;
@@ -2040,6 +2047,31 @@
               ])
             ])
           ]));
+
+          if (mobileList) {
+            const mAddr = normalizeAddress(o.address || o.delivery_address, custPhone, custName);
+            mobileList.appendChild(el('div', { className: 'mobile-op-card' }, [
+              el('div', { className: 'mobile-op-card-top' }, [
+                el('div', {}, [
+                  el('div', { className: 'tabular-nums', style: { fontWeight: '700', fontSize: '0.92rem' }, textContent: orderNum }),
+                  el('div', { className: 'sub-cell', textContent: custName + (custPhone ? ' · ' + custPhone : '') })
+                ]),
+                el('div', { className: 'tabular-nums', style: { fontWeight: '700', fontSize: '0.96rem', color: 'var(--admin-primary)' }, textContent: total })
+              ]),
+              el('div', { className: 'mobile-op-card-meta' }, [
+                el('div', {}, [el('strong', { textContent: 'Items: ' }), document.createTextNode(itemsSummary)]),
+                el('div', {}, [el('strong', { textContent: 'Address: ' }), document.createTextNode(mAddr.summary)]),
+                el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' } }, [
+                  el('span', { className: 'status-badge ' + badgeClassForStatus(payStatus), textContent: 'Pay: ' + humanizeStatus(payStatus) }),
+                  el('span', { className: 'status-badge ' + badgeClassForStatus(fulStatus), textContent: humanizeStatus(fulStatus) })
+                ])
+              ]),
+              el('div', { className: 'mobile-op-card-actions' }, [
+                el('button', { type: 'button', className: 'btn btn-secondary btn-sm', style: { flex: '1' }, textContent: 'View Details', addEventListener: ['click', () => openOrderDrawer(orderNum, false)] }),
+                el('button', { type: 'button', className: 'btn btn-primary btn-sm', style: { flex: '1' }, textContent: 'Update Status', addEventListener: ['click', () => openOrderDrawer(orderNum, true)] })
+              ])
+            ]));
+          }
         }
         const start = orderState.page * orderState.limit + 1;
         const end = start + rows.length - 1;
@@ -2048,13 +2080,95 @@
         next.disabled = end >= orderState.total;
       }
 
+      function mapVerificationStatus(pmt, order) {
+        const vs = (pmt && pmt.verificationStatus ? String(pmt.verificationStatus) : '').toLowerCase();
+        const ordPay = (pmt?.orderPaymentStatus || order?.payment_status || 'pending').toLowerCase();
+        if (vs === 'verified_capture') return { label: 'Verified Captured Payment', badge: 'badge-success', note: 'Persisted capture evidence matches stored order total.' };
+        if (vs === 'multiple_captures_review_required') return { label: 'Multiple Captured Payments · Review Required', badge: 'badge-error', note: 'Multiple captured payment rows linked; manual review required.' };
+        if (vs === 'review_required') return { label: 'Payment Review Required', badge: 'badge-warning', note: 'Missing authoritative capture evidence for this payment status.' };
+        if (ordPay === 'expired') return { label: 'Expired Payment', badge: 'badge-error', note: 'Payment window expired before capture.' };
+        if (ordPay === 'failed') return { label: 'Failed Payment Attempt', badge: 'badge-error', note: 'Payment attempt failed.' };
+        if (ordPay === 'refunded' || ordPay === 'partially_refunded') return { label: humanizeStatus(ordPay), badge: 'badge-info', note: 'Refund recorded on order.' };
+        return { label: 'Payment Pending', badge: 'badge-warning', note: 'No captured payment recorded yet.' };
+      }
+
+      function makeCopyButton(val, labelText) {
+        if (!val || val === 'Not recorded') return null;
+        return el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          style: { marginLeft: '6px', height: '24px', minHeight: '24px', padding: '0 7px', fontSize: '0.68rem' },
+          textContent: 'Copy',
+          addEventListener: ['click', async () => {
+            try {
+              await navigator.clipboard.writeText(String(val));
+              showToast(labelText + ' copied', 'success');
+            } catch (err) {
+              showToast('Copy failed', 'warning');
+            }
+          }]
+        });
+      }
+
+      function openAdminRefundRequestModal(order, pmt, orderRefunds) {
+        if (!ADMIN_REFUND_CREATE_ENABLED) {
+          showToast('Admin refund request creation is disabled until backend support is verified.', 'warning');
+          return;
+        }
+        const orderNum = safeText(order.order_number, '');
+        const capturedPaise = pmt?.capturedAmountPaise != null ? Number(pmt.capturedAmountPaise) : null;
+        const refundedPaise = (orderRefunds || []).reduce((acc, r) => acc + (['processed', 'refunded'].includes(String(r.status || '').toLowerCase()) ? Number(r.approved_amount_paise ?? 0) : 0), 0);
+        const pendingCount = (orderRefunds || []).filter((r) => String(r.status || '').toLowerCase() === 'pending').length;
+        const maxEligible = order.remaining_refundable_paise != null ? Number(order.remaining_refundable_paise) : null;
+
+        const refundModeSel = el('select', { className: 'form-select' }, [
+          el('option', { value: 'full', textContent: 'Full Refund' }),
+          el('option', { value: 'partial', textContent: 'Partial Refund' })
+        ]);
+        const itemSel = el('select', { className: 'form-select' }, (order.items || []).map((it, idx) => el('option', { value: String(idx), textContent: safeText(it.name || it.productName, 'Item') })));
+        const qtyIn = el('input', { type: 'number', min: '1', className: 'form-input', value: '1' });
+        const reasonCatSel = el('select', { className: 'form-select' }, [
+          el('option', { value: 'damaged', textContent: 'Damaged / Spoiled' }),
+          el('option', { value: 'missing_item', textContent: 'Missing Item' }),
+          el('option', { value: 'delivery_failed', textContent: 'Delivery Failed' }),
+          el('option', { value: 'other', textContent: 'Other' })
+        ]);
+        const reasonIn = el('textarea', { className: 'form-textarea', placeholder: 'Detailed reason for refund request...' });
+        const adminNotesIn = el('textarea', { className: 'form-textarea', placeholder: 'Internal administrator notes...' });
+        const submitBtn = el('button', { type: 'button', className: 'btn btn-primary', disabled: true, textContent: 'Create Pending Refund Request' });
+
+        openModal('Create Refund Request (Preview Only)', [
+          el('div', { className: 'status-banner is-warning', textContent: 'Disabled: waiting for verified backend admin refund creation endpoint.' }),
+          el('div', { className: 'kv-grid', style: { marginBottom: '12px' } }, [
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Order' }), el('div', { className: 'kv-val', textContent: orderNum })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Customer' }), el('div', { className: 'kv-val', textContent: safeText(order.customer_name) })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Captured Amount' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(capturedPaise) || 'Not recorded' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Previously Refunded / Pending' }), el('div', { className: 'kv-val', textContent: (formatCurrencyPaise(refundedPaise) || '₹0') + ' · ' + pendingCount + ' pending' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Max Eligible Refundable' }), el('div', { className: 'kv-val', textContent: maxEligible != null ? (formatCurrencyPaise(maxEligible) || 'Not recorded') : 'Authoritative backend eligibility required' })])
+          ]),
+          el('div', { className: 'form-grid' }, [
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Refund Scope' }), refundModeSel]),
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Product' }), itemSel]),
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Quantity' }), qtyIn]),
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Reason Category' }), reasonCatSel]),
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Detailed Reason' }), reasonIn]),
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Administrator Notes' }), adminNotesIn])
+          ])
+        ], [
+          el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Close', addEventListener: ['click', closeModal] }),
+          submitBtn
+        ]);
+      }
+
       async function openOrderDrawer(orderNumber, expandUpdateForm = false) {
         openDrawer('Order ' + orderNumber, 'Loading details...', [el('div', { className: 'empty-state', textContent: 'Loading order details...' })]);
         try {
           const data = await apiRequest('/api/v1/admin/orders/' + encodeURIComponent(orderNumber) + '/details');
           const order = data.order || {};
+          const pmt = data.payment || {};
           const items = Array.isArray(order.items) ? order.items : [];
           const history = Array.isArray(data.history) ? data.history : [];
+          const orderRefunds = Array.isArray(data.refunds) ? data.refunds : [];
 
           const currentStatus = (order.order_status || order.status || 'confirmed').toLowerCase();
           const allowedTransitions = {
@@ -2120,16 +2234,79 @@
             el('div', { className: 'table-scroll' }, [itemsTable])
           ]);
 
-          // 4. Payment Breakdown (authoritative backend fields: total_paise, subtotal_paise, delivery_charge_paise)
-          const paymentSec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: '4. Payment Breakdown' }),
+          // 4. Authoritative Payment Details & Breakdown (PR #46 data.payment + data.refunds)
+          const verInfo = mapVerificationStatus(pmt, order);
+          const paymentId = safeText(pmt.paymentId, 'Not recorded');
+          const gatewayOrderId = safeText(pmt.gatewayOrderId ?? order.razorpay_order_id, 'Not recorded');
+          const capturedPaise = pmt.capturedAmountPaise != null ? Number(pmt.capturedAmountPaise) : null;
+          const approvedRefSum = orderRefunds.reduce((sum, r) => sum + (r.approved_amount_paise != null ? Number(r.approved_amount_paise) : 0), 0);
+          const processedRefSum = orderRefunds.reduce((sum, r) => sum + (['processed', 'refunded'].includes(String(r.status || '').toLowerCase()) && r.approved_amount_paise != null ? Number(r.approved_amount_paise) : 0), 0);
+          const hasAnyRefundRows = orderRefunds.length > 0;
+          const remRefundable = order.remaining_refundable_paise ?? pmt.remainingRefundablePaise;
+          const attempts = Array.isArray(pmt.attempts) ? pmt.attempts : [];
+
+          const paymentDetailsSec = el('div', { className: 'drawer-section', id: 'drawerPaymentDetailsSec' }, [
+            el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '6px' } }, [
+              el('h4', { className: 'drawer-section-title', style: { margin: 0 }, textContent: '4. Payment Details' }),
+              el('span', { className: 'status-badge ' + verInfo.badge, textContent: verInfo.label })
+            ]),
+            el('div', { className: 'sub-cell', style: { marginBottom: '10px' }, textContent: verInfo.note }),
             el('div', { className: 'kv-grid' }, [
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Subtotal' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.subtotal_paise) || 'Not recorded' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Charges' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.delivery_charge_paise ?? order.delivery_fee_paise) || '₹0' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Total Amount' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.total_paise ?? order.total_amount_paise) || 'Not recorded' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Gateway Payment ID' }), el('div', { className: 'kv-val', textContent: safeText(order.razorpay_payment_id, 'Not recorded') })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Courier / Partner' }), el('div', { className: 'kv-val', textContent: safeText(order.courier_name || order.delivery_partner, 'Unassigned') })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Tracking Number' }), el('div', { className: 'kv-val', textContent: safeText(order.tracking_number, 'None') })])
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Order Payment Status' }), el('div', { className: 'kv-val', textContent: humanizeStatus(pmt.orderPaymentStatus || order.payment_status) })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Amount Captured' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(capturedPaise) || 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Payment Gateway' }), el('div', { className: 'kv-val', textContent: humanizeStatus(pmt.gateway || 'Not recorded') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Payment Method' }), el('div', { className: 'kv-val', textContent: safeText(pmt.method || order.payment_method, 'Not recorded') })]),
+              el('div', {}, [
+                el('div', { className: 'kv-label', textContent: 'Razorpay Payment ID' }),
+                el('div', { className: 'kv-val', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap' } }, [document.createTextNode(paymentId), makeCopyButton(paymentId, 'Payment ID')])
+              ]),
+              el('div', {}, [
+                el('div', { className: 'kv-label', textContent: 'Razorpay Order ID' }),
+                el('div', { className: 'kv-val', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap' } }, [document.createTextNode(gatewayOrderId), makeCopyButton(gatewayOrderId, 'Gateway Order ID')])
+              ]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Currency' }), el('div', { className: 'kv-val', textContent: safeText(pmt.currency, capturedPaise != null ? 'INR' : 'Not recorded') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Evidence Updated' }), el('div', { className: 'kv-val', textContent: pmt.evidenceUpdatedAt ? formatISTDateTime(pmt.evidenceUpdatedAt) : 'Not recorded' })])
+            ]),
+            attempts.length ? el('div', { style: { marginTop: '12px' } }, [
+              el('div', { className: 'kv-label', style: { marginBottom: '4px', fontWeight: '600' }, textContent: 'Payment Attempts (' + attempts.length + ')' }),
+              el('div', { className: 'timeline-list' }, attempts.map((at) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontWeight: '600', fontSize: '0.8rem' }, textContent: humanizeStatus(at.status) + ' · ' + (formatCurrencyPaise(at.amountPaise) || 'Not recorded') + ' ' + safeText(at.currency, '') }),
+                el('div', { className: 'sub-cell', textContent: safeText(at.paymentId, 'No payment ID') + ' · ' + safeText(at.gatewayOrderId, '') + ' · ' + formatISTDateTime(at.createdAt) })
+              ])))
+            ]) : null,
+            orderRefunds.length ? el('div', { style: { marginTop: '12px' } }, [
+              el('div', { className: 'kv-label', style: { marginBottom: '4px', fontWeight: '600' }, textContent: 'Order Refund History (' + orderRefunds.length + ')' }),
+              el('div', { className: 'timeline-list' }, orderRefunds.map((rf) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontWeight: '600', fontSize: '0.8rem' }, textContent: safeText(rf.request_number || ('#' + rf.id)) + ' · ' + humanizeStatus(rf.status) }),
+                el('div', { className: 'sub-cell', textContent: 'Requested: ' + (formatCurrencyPaise(rf.requested_amount_paise) || 'Not recorded') + ' · Approved: ' + (formatCurrencyPaise(rf.approved_amount_paise) || '—') + ' · ' + formatISTDateTime(rf.created_at) })
+              ])))
+            ]) : null
+          ].filter(Boolean));
+
+          const breakdownSec = el('div', { className: 'drawer-section', id: 'drawerPaymentBreakdownSec' }, [
+            el('h4', { className: 'drawer-section-title', textContent: 'Payment Breakdown' }),
+            el('div', { className: 'kv-grid' }, [
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Product Subtotal' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(order.subtotal_paise) || 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Charge' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(order.delivery_charge_paise ?? order.delivery_fee_paise) || 'Not recorded' })]),
+              order.other_charges_paise != null ? el('div', {}, [el('div', { className: 'kv-label', textContent: 'Other Charges' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(order.other_charges_paise) || 'Not recorded' })]) : null,
+              order.discount_paise != null ? el('div', {}, [el('div', { className: 'kv-label', textContent: 'Discounts' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(order.discount_paise) || 'Not recorded' })]) : null,
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Order Total' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(order.total_paise ?? order.total_amount_paise) || 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Verified Captured Amount' }), el('div', { className: 'kv-val tabular-nums', textContent: formatCurrencyPaise(capturedPaise) || 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Approved Refund Amount' }), el('div', { className: 'kv-val tabular-nums', textContent: hasAnyRefundRows ? (formatCurrencyPaise(approvedRefSum) || '₹0') : 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Processed Refund Amount' }), el('div', { className: 'kv-val tabular-nums', textContent: hasAnyRefundRows ? (formatCurrencyPaise(processedRefSum) || '₹0') : 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Remaining Refundable' }), el('div', { className: 'kv-val tabular-nums', textContent: remRefundable != null ? (formatCurrencyPaise(remRefundable) || 'Not recorded') : 'Not recorded' })])
+            ].filter(Boolean)),
+            el('div', { style: { marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--admin-border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' } }, [
+              el('span', { className: 'sub-cell', textContent: 'Admin-initiated refund creation awaits verified backend endpoint.' }),
+              el('button', {
+                type: 'button',
+                id: 'btnDrawerCreateRefundRequest',
+                className: 'btn btn-secondary btn-sm',
+                disabled: !ADMIN_REFUND_CREATE_ENABLED,
+                title: 'Disabled until verified backend admin refund request endpoint is available',
+                textContent: 'Create Refund Request',
+                addEventListener: ['click', () => openAdminRefundRequestModal(order, pmt, orderRefunds)]
+              })
             ])
           ]);
 
@@ -2227,7 +2404,7 @@
             }) : [el('div', { className: 'sub-cell', textContent: 'No status changes recorded yet.' })])
           ]);
 
-          openDrawer('Order ' + orderNumber, custName, [summarySec, addressSec, itemsSec, paymentSec, updateSec, timelineSec]);
+          openDrawer('Order ' + orderNumber, custName, [summarySec, addressSec, itemsSec, paymentDetailsSec, breakdownSec, updateSec, timelineSec]);
         } catch (err) {
           openDrawer('Order ' + orderNumber, 'Error', [el('div', { className: 'empty-state', textContent: err.message || 'Could not load order details.' })]);
         }
@@ -2307,12 +2484,15 @@
 
       function renderSubscriptionsTable(rows) {
         const tbody = document.getElementById('subsTableBody');
+        const mobileList = document.getElementById('subsMobileCards');
         const info = document.getElementById('subsPaginationInfo');
         const prev = document.getElementById('btnSubsPrev');
         const next = document.getElementById('btnSubsNext');
         empty(tbody);
+        if (mobileList) empty(mobileList);
         if (!rows.length) {
           tbody.appendChild(el('tr', {}, [el('td', { colSpan: 10, className: 'empty-state', textContent: 'No subscriptions match this filter.' })]));
+          if (mobileList) mobileList.appendChild(el('div', { className: 'empty-state', textContent: 'No subscriptions match this filter.' }));
           info.textContent = 'Showing 0 subscriptions';
           prev.disabled = true;
           next.disabled = true;
@@ -2353,6 +2533,30 @@
               el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent: 'Details', addEventListener: ['click', (e) => { e.stopPropagation(); openSubscriptionDrawer(s.id); }] })
             ])
           ]));
+
+          if (mobileList) {
+            const mAddr = normalizeAddress(s.delivery_address || s.address, s.customer_phone, s.customer_name);
+            mobileList.appendChild(el('div', { className: 'mobile-op-card' }, [
+              el('div', { className: 'mobile-op-card-top' }, [
+                el('div', {}, [
+                  el('div', { style: { fontWeight: '700', fontSize: '0.92rem' }, textContent: '#' + s.id + ' · ' + safeText(s.customer_name, 'Customer') }),
+                  el('div', { className: 'sub-cell', textContent: safeText(s.product_name, 'Fresh Milk') + ' (' + qtyPack + ')' })
+                ]),
+                el('div', { className: 'tabular-nums', style: { fontWeight: '700', color: 'var(--admin-primary)' }, textContent: dailyPrice + '/day' })
+              ]),
+              el('div', { className: 'mobile-op-card-meta' }, [
+                el('div', {}, [el('strong', { textContent: 'Paid Through: ' }), document.createTextNode(formatISTDate(paidThrough) + ' · Remaining: ' + elg.remainingText + ' days')]),
+                el('div', {}, [el('strong', { textContent: 'Address: ' }), document.createTextNode(mAddr.summary)]),
+                el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' } }, [
+                  el('span', { className: 'status-badge ' + elg.badge, textContent: elg.label }),
+                  el('span', { className: 'status-badge badge-neutral', textContent: 'Status: ' + humanizeStatus(s.status) })
+                ])
+              ]),
+              el('div', { className: 'mobile-op-card-actions' }, [
+                el('button', { type: 'button', className: 'btn btn-secondary btn-sm', style: { flex: '1' }, textContent: 'View Details', addEventListener: ['click', () => openSubscriptionDrawer(s.id)] })
+              ])
+            ]));
+          }
         }
         const start = subState.page * subState.limit + 1;
         const end = start + rows.length - 1;
@@ -3284,19 +3488,27 @@
           document.getElementById('adminSidebar')?.classList.toggle('collapsed');
         });
 
+        const closeMobileNav = () => {
+          document.getElementById('adminSidebar')?.classList.remove('mobile-open');
+          document.getElementById('sidebarBackdrop')?.classList.add('hidden');
+          document.body.classList.remove('nav-drawer-open');
+        };
+
         document.getElementById('btnSidebarToggle')?.addEventListener('click', () => {
-          document.getElementById('adminSidebar')?.classList.toggle('mobile-open');
-          document.getElementById('sidebarBackdrop')?.classList.toggle('hidden');
+          const sb = document.getElementById('adminSidebar');
+          const open = sb?.classList.toggle('mobile-open');
+          document.getElementById('sidebarBackdrop')?.classList.toggle('hidden', !open);
+          document.body.classList.toggle('nav-drawer-open', Boolean(open));
         });
 
-        document.getElementById('btnCloseMobileSidebar')?.addEventListener('click', () => {
-          document.getElementById('adminSidebar')?.classList.remove('mobile-open');
-          document.getElementById('sidebarBackdrop')?.classList.add('hidden');
-        });
-
-        document.getElementById('sidebarBackdrop')?.addEventListener('click', () => {
-          document.getElementById('adminSidebar')?.classList.remove('mobile-open');
-          document.getElementById('sidebarBackdrop')?.classList.add('hidden');
+        document.getElementById('btnCloseMobileSidebar')?.addEventListener('click', closeMobileNav);
+        document.getElementById('sidebarBackdrop')?.addEventListener('click', closeMobileNav);
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            closeMobileNav();
+            closeDrawer();
+            closeModal();
+          }
         });
 
         // Account menu & Logout

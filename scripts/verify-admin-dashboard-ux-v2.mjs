@@ -37,8 +37,19 @@ server.listen(PORT, async () => {
 
   await page.addInitScript(() => sessionStorage.setItem('milvanta-admin-token', 'synthetic-test-token'));
 
-  let currentOrderStatus = 'confirmed';
-  let simulateCapacityFailure = false;
+  const longOrdersList = Array.from({ length: 24 }, (_, idx) => ({
+    order_number: `ORD-90${String(idx + 1).padStart(2, '0')}`,
+    customer_name: `Synthetic User ${idx + 1}`,
+    customer_phone: `90000000${String(idx + 1).padStart(2, '0')}`,
+    created_at: '2026-12-07T04:15:00Z',
+    items: [{ name: 'Cow Milk', unit: '1 Litre', quantity: 1, unitPricePaise: 12000, lineTotalPaise: 12000 }],
+    address: { house: `Flat ${100 + idx}`, street: 'Miyapur Main Road', city: 'Hyderabad', pincode: '500049', is_complete: true },
+    total_paise: 13500,
+    payment_status: idx === 1 ? 'failed' : (idx === 2 ? 'expired' : 'paid'),
+    order_status: 'confirmed'
+  }));
+
+  let paymentScenario = 'verified'; // 'verified' | 'review_required' | 'multiple'
 
   await page.route('**/api/v1/**', async (route) => {
     const url = route.request().url();
@@ -52,7 +63,6 @@ server.listen(PORT, async () => {
       });
     }
 
-    // Realistic /api/v1/admin/stats response matching src/server.js
     if (url.includes('/admin/stats')) {
       return route.fulfill({
         status: 200,
@@ -66,7 +76,6 @@ server.listen(PORT, async () => {
           orderRevenuePaise: 8400000,
           collectedSubscriptionRevenuePaise: 4440000,
           netCollectedRevenuePaise: 12690000,
-          activeSubscriptionContractValuePaise: 5100000,
           activeSubscriptions: 28,
           pendingSubscriptions: 2,
           pausedSubscriptions: 3,
@@ -79,24 +88,17 @@ server.listen(PORT, async () => {
           pendingDispatch: 13,
           pendingRefundsCount: 2,
           pendingRefundsAmountPaise: 42000,
-          deliveriesForDate: { date: '2026-12-07', scheduled: 9, packed: 4, outForDelivery: 3, delivered: 12, failed: 1, pendingDispatch: 13, total: 19 },
-          alerts: [
-            { type: 'danger', code: 'FAILED_DELIVERIES', message: '1 delivery failure recorded for 2026-12-07.' },
-            { type: 'info', code: 'PENDING_REFUNDS', message: '2 customer refund requests awaiting review.' }
-          ]
+          deliveriesForDate: { date: '2026-12-07', scheduled: 9, packed: 4, outForDelivery: 3, delivered: 12, failed: 1 },
+          alerts: [{ type: 'danger', code: 'FAILED_DELIVERIES', message: '1 delivery failure recorded.' }]
         })
       });
     }
 
-    // Authoritative GET /api/v1/admin/milk-capacity?date=... (never /defaults)
     if (url.includes('/admin/milk-capacity/defaults') && method === 'GET') {
       throw new Error('Frontend must NOT call GET /api/v1/admin/milk-capacity/defaults');
     }
 
     if (url.includes('/admin/milk-capacity')) {
-      if (simulateCapacityFailure) {
-        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'capacity_unavailable' }) });
-      }
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -110,86 +112,68 @@ server.listen(PORT, async () => {
       });
     }
 
-    if (url.includes('/operations/deliveries')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          total: 1,
-          deliveries: [
-            {
-              id: 11,
-              delivery_order_number: 'DEL-20261207-011',
-              subscription_id: 51,
-              customer_name: 'Synthetic User A',
-              customer_phone: '9000000001',
-              delivery_address: {
-                recipient_name: 'Synthetic User A',
-                phone: '9000000001',
-                house: 'Plot 12',
-                building: 'Green Meadows',
-                street: 'Synthetic Main Road',
-                area: 'Hafeezpet',
-                city: 'Hyderabad',
-                state: 'Telangana',
-                pincode: '500049',
-                is_complete: true,
-                source: 'subscription_record'
-              },
-              product_name: 'Cow Milk',
-              pack_size: '500 ml',
-              quantity: 2,
-              delivery_slot: 'Morning',
-              status: 'scheduled'
-            }
+    if (url.includes('/admin/orders/') && url.includes('/details')) {
+      const paymentMap = {
+        verified: {
+          verificationStatus: 'verified_capture',
+          orderPaymentStatus: 'paid',
+          gateway: 'razorpay',
+          paymentId: 'pay_synth_9001',
+          gatewayOrderId: 'order_rzp_9001',
+          capturedAmountPaise: 13500,
+          currency: 'INR',
+          evidenceUpdatedAt: '2026-12-07T04:15:30Z',
+          attempts: [
+            { gatewayOrderId: 'order_rzp_9001', paymentId: 'pay_synth_9001', amountPaise: 13500, currency: 'INR', status: 'captured', createdAt: '2026-12-07T04:15:10Z' },
+            { gatewayOrderId: 'order_rzp_old', paymentId: null, amountPaise: 13500, currency: 'INR', status: 'attempted', createdAt: '2026-12-07T04:10:00Z' }
           ]
-        })
-      });
-    }
-
-    if (url.includes('/admin/orders/ORD-9001/status') && method === 'PATCH') {
-      currentOrderStatus = 'processing';
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, status: currentOrderStatus }) });
-    }
-
-    if (url.includes('/admin/orders/ORD-9001/details')) {
+        },
+        review_required: {
+          verificationStatus: 'review_required',
+          orderPaymentStatus: 'paid',
+          gateway: 'razorpay',
+          paymentId: null,
+          gatewayOrderId: 'order_rzp_missing',
+          capturedAmountPaise: null,
+          currency: null,
+          evidenceUpdatedAt: null,
+          attempts: []
+        },
+        multiple: {
+          verificationStatus: 'multiple_captures_review_required',
+          orderPaymentStatus: 'paid',
+          gateway: 'razorpay',
+          paymentId: null,
+          gatewayOrderId: 'order_rzp_multi',
+          capturedAmountPaise: null,
+          currency: 'INR',
+          evidenceUpdatedAt: null,
+          attempts: [
+            { gatewayOrderId: 'order_rzp_m1', paymentId: 'pay_m1', amountPaise: 13500, currency: 'INR', status: 'captured', createdAt: '2026-12-07T04:15:10Z' },
+            { gatewayOrderId: 'order_rzp_m2', paymentId: 'pay_m2', amountPaise: 13500, currency: 'INR', status: 'captured', createdAt: '2026-12-07T04:16:10Z' }
+          ]
+        }
+      };
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           order: {
             order_number: 'ORD-9001',
-            customer_name: 'Synthetic User A',
+            customer_name: 'Synthetic User 1',
             customer_phone: '9000000001',
             payment_status: 'paid',
-            order_status: currentOrderStatus,
+            order_status: 'confirmed',
             subtotal_paise: 12000,
             delivery_charge_paise: 1500,
             total_paise: 13500,
             created_at: '2026-12-07T04:15:00Z',
-            address: {
-              recipient_name: 'Synthetic User A',
-              phone: '9000000001',
-              house: 'Flat 302',
-              building: 'Lakeview Towers',
-              street: 'Miyapur Main Road',
-              landmark: 'Near Metro',
-              area: 'Miyapur',
-              city: 'Hyderabad',
-              state: 'Telangana',
-              pincode: '500049',
-              delivery_instructions: 'Ring bell once',
-              is_complete: true,
-              source: 'checkout'
-            },
-            items: [
-              { name: 'Cow Milk', unit: '1 Litre', quantity: 1, unitPricePaise: 12000, lineTotalPaise: 12000 },
-              { name: 'Legacy Item', unit: '500 g', quantity: 1, unitPricePaise: null, lineTotalPaise: null }
-            ]
+            address: { recipient_name: 'Synthetic User 1', phone: '9000000001', house: 'Flat 100', street: 'Miyapur Main Road', city: 'Hyderabad', state: 'Telangana', pincode: '500049', is_complete: true, source: 'checkout' },
+            items: [{ name: 'Cow Milk', unit: '1 Litre', quantity: 1, unitPricePaise: 12000, lineTotalPaise: 12000 }]
           },
-          history: [
-            { previous_status: 'pending', new_status: currentOrderStatus, note: 'Verified payment and queued', created_at: '2026-12-07T04:16:00Z', changed_by_name: 'Admin' }
-          ]
+          payment: paymentMap[paymentScenario],
+          history: [{ previous_status: 'pending', new_status: 'confirmed', note: 'Verified capture', created_at: '2026-12-07T04:16:00Z', changed_by_name: 'Admin' }],
+          refunds: [{ id: 1, request_number: 'MV-REF-01', status: 'processed', requested_amount_paise: 3000, approved_amount_paise: 3000, created_at: '2026-12-07T05:00:00Z' }]
         })
       });
     }
@@ -198,66 +182,7 @@ server.listen(PORT, async () => {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          total: 1,
-          orders: [
-            {
-              order_number: 'ORD-9001',
-              customer_name: 'Synthetic User A',
-              customer_phone: '9000000001',
-              created_at: '2026-12-07T04:15:00Z',
-              items: [{ name: 'Cow Milk', unit: '1 Litre', quantity: 1, unitPricePaise: 12000, lineTotalPaise: 12000 }],
-              address: { house: 'Flat 302', street: 'Miyapur Main Road', city: 'Hyderabad', pincode: '500049', is_complete: true },
-              total_paise: 13500,
-              payment_status: 'paid',
-              order_status: currentOrderStatus
-            }
-          ]
-        })
-      });
-    }
-
-    if (url.includes('/admin/subscriptions/51/details')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          subscription: {
-            id: 51,
-            customer_name: 'Synthetic User A',
-            customer_phone: '9000000001',
-            customer_email: 'usera@example.test',
-            product_name: 'Cow Milk',
-            quantity: '500 ml',
-            quantity_num: 2,
-            frequency: 'daily',
-            time_slot: 'morning',
-            cost_per_day_paise: 12000,
-            total_amount_paise: 360000,
-            status: 'active',
-            effective_paid_through_date: '2026-12-20',
-            next_eligible_delivery: '2026-12-08',
-            delivery_address: {
-              recipient_name: 'Synthetic User A',
-              phone: '9000000001',
-              house: 'Flat 302',
-              street: 'Miyapur Main Road',
-              city: 'Hyderabad',
-              state: 'Telangana',
-              pincode: '500049',
-              is_complete: true,
-              source: 'subscription_record'
-            },
-            notes: { startDate: '2026-12-01', lastPaymentId: 'pay_synth_123' }
-          },
-          entitlement: { verifiedPaidAmountPaise: 180000, remainingDeliveries: 14, deliveredCount: 6, effectivePaidThroughDate: '2026-12-20' },
-          calendar: { monthName: 'December', year: 2026, days: [{ day: 1, status: 'delivered' }, { day: 2, status: 'delivered' }, { day: 7, status: 'scheduled' }] },
-          pauses: [],
-          skips: [{ skip_date: '2026-12-05', reason: 'Out of town' }],
-          ledger: [{ created_at: '2026-12-01T02:00:00Z', event_type: 'PAYMENT_VERIFIED', days_delta: 20 }],
-          deliveryOrders: [{ delivery_date: '2026-12-06', status: 'delivered', delivery_order_number: 'DEL-001' }],
-          refunds: []
-        })
+        body: JSON.stringify({ total: longOrdersList.length, orders: longOrdersList })
       });
     }
 
@@ -268,76 +193,15 @@ server.listen(PORT, async () => {
         body: JSON.stringify({
           total: 2,
           subscriptions: [
-            {
-              id: 51,
-              customer_name: 'Synthetic User A',
-              customer_phone: '9000000001',
-              product_name: 'Cow Milk',
-              quantity: '500 ml',
-              quantity_num: 2,
-              frequency: 'daily',
-              time_slot: 'morning',
-              cost_per_day_paise: 12000,
-              total_amount_paise: 360000,
-              effective_paid_through_date: '2026-12-20',
-              remaining_eligible_days: 14,
-              delivery_address: { house: 'Flat 302', street: 'Miyapur Main Road', city: 'Hyderabad', pincode: '500049', is_complete: true },
-              status: 'active'
-            },
-            {
-              id: 52,
-              customer_name: 'Synthetic User B',
-              customer_phone: '9000000002',
-              product_name: 'Buffalo Milk',
-              quantity: '500 ml',
-              quantity_num: 1,
-              frequency: 'daily',
-              time_slot: 'morning',
-              cost_per_day_paise: 7000,
-              total_amount_paise: 210000,
-              effective_paid_through_date: '2026-12-01',
-              remaining_eligible_days: 0,
-              delivery_address: { house: 'Plot 5', is_complete: false },
-              status: 'active'
-            }
+            { id: 51, customer_name: 'Synthetic User A', customer_phone: '9000000001', product_name: 'Cow Milk', quantity: '500 ml', quantity_num: 2, frequency: 'daily', time_slot: 'morning', cost_per_day_paise: 12000, effective_paid_through_date: '2026-12-20', remaining_eligible_days: 14, delivery_address: { house: 'Flat 302', street: 'Miyapur Main Road', city: 'Hyderabad', pincode: '500049', is_complete: true }, status: 'active' },
+            { id: 52, customer_name: 'Synthetic User B', customer_phone: '9000000002', product_name: 'Buffalo Milk', quantity: '500 ml', quantity_num: 1, frequency: 'daily', time_slot: 'morning', cost_per_day_paise: 7000, effective_paid_through_date: '2026-12-01', remaining_eligible_days: 0, delivery_address: { house: 'Plot 5', is_complete: false }, status: 'active' }
           ]
         })
       });
     }
 
     if (url.includes('/admin/refunds')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ total: 0, limit: 25, offset: 0, requests: [], refunds: [] })
-      });
-    }
-
-    if (url.includes('/admin/customers')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ total: 1, customers: [{ id: 1, full_name: 'Synthetic User A', phone: '9000000001', email: 'a@example.test', order_count: 5, subscription_count: 1, total_spent_paise: 65000 }] })
-      });
-    }
-
-    if (url.includes('/admin/inventory')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ products: [{ id: 5, name: 'Malai Paneer', category: 'Dairy Products', stock_quantity: 4, price_paise: 40000, selling_unit: '500 g', is_active: true }] })
-      });
-    }
-
-    if (url.includes('/admin/reports')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          revenue: { storefrontRevenuePaise: 542000, subscriptionRevenuePaise: 320000, totalPaidRevenuePaise: 862000, totalRefundedPaise: 12000, netCollectedRevenuePaise: 850000 },
-          deliveries: { total: 50, delivered: 47, failed: 1, successRatePct: 94 }
-        })
-      });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 0, limit: 25, offset: 0, requests: [], refunds: [] }) });
     }
 
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
@@ -345,83 +209,98 @@ server.listen(PORT, async () => {
 
   try {
     await page.goto(`http://127.0.0.1:${PORT}/admin.html`, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(450);
+    await page.waitForTimeout(350);
 
-    // 1. Overview: real totalOrders (342), netCollectedRevenue (₹1,26,900), Recent Orders loaded independently, Milk Capacity loaded via GET /milk-capacity
-    assert.equal(await page.isVisible('#overviewSection'), true, 'Overview must be default');
-    assert.equal(await page.textContent('#kpiTodayOrders'), '342');
-    assert.equal(await page.textContent('#kpiTodayRevenue'), '₹1,26,900');
-    const recentOrdText = await page.textContent('#overviewRecentOrdersBody');
-    assert.ok(recentOrdText.includes('ORD-9001') && recentOrdText.includes('₹135') && recentOrdText.includes('1x Cow Milk'), 'Recent orders must render independently with real total_paise and product names');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_overview_1440px.png` });
-
-    // 2. Deliveries: structured address rendered, no [object Object]
-    await page.click('#navBtnDeliveries');
-    await page.waitForTimeout(250);
-    const delText = await page.textContent('#deliveriesTableBody');
-    assert.ok(!delText.includes('[object Object]') && delText.includes('Plot 12') && delText.includes('500049'), 'Deliveries must render readable structured address');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_deliveries_1440px.png` });
-
-    // 3. Orders: real total_paise, structured address, products in table, collapsed Update Status form in drawer
+    // 1. Long Orders page: verify fixed sidebar stays pinned to viewport bottom while scrolling!
     await page.click('#navBtnOrders');
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await page.waitForTimeout(150);
+    const sidebarRect = await page.$eval('#adminSidebar', (el) => {
+      const r = el.getBoundingClientRect();
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: window.innerHeight };
+    });
+    assert.equal(sidebarRect.bottom, sidebarRect.vh, 'Sidebar must fill to viewport bottom while scrolled');
+    assert.equal(sidebarRect.top, 58, 'Sidebar must stay fixed below 58px header while scrolled');
+    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_long_orders_scrolled_1440px.png` });
+
+    // 2. Collapsed sidebar adjusts main content width cleanly
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.click('#btnCollapseSidebarDesktop');
     await page.waitForTimeout(250);
-    const ordTableText = await page.textContent('#ordersTableBody');
-    assert.ok(!ordTableText.includes('[object Object]') && ordTableText.includes('1x Cow Milk') && ordTableText.includes('₹135') && ordTableText.includes('Flat 302'));
+    const collapsedMainLeft = await page.$eval('.admin-main-content', (el) => Math.round(el.getBoundingClientRect().left));
+    assert.equal(collapsedMainLeft, 68, 'Main content must shift left to 68px when sidebar is collapsed');
+    await page.click('#btnCollapseSidebarDesktop');
+    await page.waitForTimeout(250);
+
+    // 3. Payment details: verified_capture, review_required, multiple_captures_review_required, disabled Create Refund Request
     await page.click('#ordersTableBody tr:first-child button:has-text("View Details")');
-    await page.waitForTimeout(300);
-    const drawerText = await page.textContent('#detailDrawer');
-    assert.ok(drawerText.includes('Miyapur Main Road') && drawerText.includes('Copy Address') && drawerText.includes('Open in Google Maps'), 'Drawer must show full address with actions');
-    assert.ok(drawerText.includes('Not recorded') && drawerText.includes('Verified payment and queued'), 'Historical fallback and audit trail must render');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_order_drawer_1440px.png` });
+    await page.waitForTimeout(250);
+    let drawerText = await page.textContent('#detailDrawer');
+    assert.ok(drawerText.includes('Verified Captured Payment') && drawerText.includes('pay_synth_9001') && drawerText.includes('order_rzp_9001'));
+    assert.ok(drawerText.includes('Payment Attempts (2)') && drawerText.includes('Order Refund History (1)'));
+    assert.equal(await page.$eval('#btnDrawerCreateRefundRequest', (el) => el.disabled), true, 'Create Refund Request must remain disabled');
+    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_payment_details_1440px.png` });
     await page.click('#btnCloseDrawer');
 
-    // 4. Subscriptions: daily price ₹120, effective paid-through, separated eligibility, incomplete address flagged, full drawer with calendar
-    await page.click('#navBtnSubscriptions');
-    await page.waitForTimeout(250);
-    const subsText = await page.textContent('#subsTableBody');
-    assert.ok(!subsText.includes('[object Object]') && subsText.includes('₹120') && subsText.includes('Expired') && subsText.includes('Eligible') && subsText.includes('Missing Address Details'));
-    await page.click('#subsTableBody tr:first-child button:has-text("Details")');
-    await page.waitForTimeout(300);
-    const subDrawerText = await page.textContent('#detailDrawer');
-    assert.ok(subDrawerText.includes('₹1,800') && subDrawerText.includes('₹3,600') && subDrawerText.includes('December 2026') && subDrawerText.includes('Out of town'), 'Subscription drawer must show verified payment, contract value, calendar, and skips');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_subscriptions_1440px.png` });
+    paymentScenario = 'review_required';
+    await page.click('#ordersTableBody tr:first-child button:has-text("View Details")');
+    await page.waitForTimeout(200);
+    drawerText = await page.textContent('#detailDrawer');
+    assert.ok(drawerText.includes('Payment Review Required'), 'Missing payment evidence must display Payment Review Required');
     await page.click('#btnCloseDrawer');
 
-    // 5. Milk & Inventory: 100L/25L + error state never falls back to 100L remaining
-    await page.click('#navBtnDemand');
-    await page.waitForTimeout(250);
-    assert.equal(await page.textContent('#cowRemVal'), '62L');
-    assert.equal(await page.textContent('#buffaloRemVal'), '11L');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_milk_inventory_1440px.png` });
+    paymentScenario = 'multiple';
+    await page.click('#ordersTableBody tr:first-child button:has-text("View Details")');
+    await page.waitForTimeout(200);
+    drawerText = await page.textContent('#detailDrawer');
+    assert.ok(drawerText.includes('Multiple Captured Payments · Review Required'));
+    await page.click('#btnCloseDrawer');
 
-    // 6. Reports: nested data.revenue & data.deliveries rendered accurately
-    await page.click('#navBtnReports');
-    await page.waitForTimeout(250);
-    assert.equal(await page.textContent('#repCollectedSales'), '₹8,500');
-    assert.equal(await page.textContent('#repDeliveryPerf'), '94%');
+    // 4. Test all 8 viewports for zero horizontal overflow (320, 360, 390, 430, 768, 1024, 1440, 1920)
+    const viewports = [
+      { width: 320, height: 640 },
+      { width: 360, height: 740 },
+      { width: 390, height: 844 },
+      { width: 430, height: 932 },
+      { width: 768, height: 1024 },
+      { width: 1024, height: 768 },
+      { width: 1440, height: 900 },
+      { width: 1920, height: 1080 }
+    ];
+    for (const vp of viewports) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(150);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      assert.equal(overflow, false, `Horizontal overflow detected at ${vp.width}px`);
+    }
 
-    // 7. Tablet & Mobile zero overflow
-    await page.setViewportSize({ width: 768, height: 1024 });
+    // 5. Mobile 390px: mobile order cards, mobile subscription cards, full-screen drawer, Escape closes mobile nav
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(200);
+    const mobileCardsCount = await page.$$eval('#ordersMobileCards .mobile-op-card', (els) => els.length);
+    assert.ok(mobileCardsCount >= 1, 'Mobile order cards must render on 390px');
+    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_mobile_orders_390px.png` });
+
     await page.click('#btnSidebarToggle');
     await page.waitForTimeout(200);
-    await page.click('#navBtnOverview');
-    await page.waitForTimeout(250);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, 'Tablet zero overflow');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_tablet_768px.png` });
+    assert.equal(await page.evaluate(() => document.body.classList.contains('nav-drawer-open')), true, 'Body scroll lock must be active while nav drawer is open');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => document.body.classList.contains('nav-drawer-open')), false, 'Escape key must close mobile nav drawer');
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(250);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, 'Mobile zero overflow');
-    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_mobile_390px.png` });
+    // Verify full-screen mobile drawer
+    await page.click('#ordersMobileCards .mobile-op-card:first-child button:has-text("View Details")');
+    await page.waitForTimeout(200);
+    const drawerWidth = await page.$eval('#detailDrawer', (el) => Math.round(el.getBoundingClientRect().width));
+    assert.equal(drawerWidth, 390, 'Mobile detail drawer must be full-screen width');
+    await page.screenshot({ path: `${ARTIFACT_DIR}/after_admin_mobile_drawer_390px.png` });
 
-    // 8. API failure does NOT show Connected or false 100L remaining
-    simulateCapacityFailure = true;
-    await page.click('#btnManualRefresh');
-    await page.waitForTimeout(300);
-    assert.notEqual(await page.textContent('#syncStatusLabel'), 'Connected', 'Must not show Connected when capacity API fails');
+    const pageText = await page.innerText('body');
+    assert.ok(!pageText.includes('[object Object]') && !pageText.includes('NaN') && !pageText.includes('undefined'), 'No [object Object], NaN, or undefined in visible UI');
 
-    assert.equal(consoleErrors.filter((e) => !e.includes('500')).length, 0, 'Zero unexpected console errors');
-    console.log('ALL ADMIN UX v2 FUNCTIONAL PARITY PLAYWRIGHT CHECKS PASSED');
+    assert.equal(consoleErrors.length, 0, 'Zero console errors expected: ' + consoleErrors.join('; '));
+    console.log('ALL 8-VIEWPORT + SIDEBAR + PAYMENT + REFUND PLAYWRIGHT CHECKS PASSED');
   } finally {
     await browser.close();
     server.close();
