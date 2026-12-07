@@ -163,6 +163,7 @@ export async function createOrderRefundRequest(poolOrClient, {
   customerNotes = null,
   selectedItems = null,
   adminId = null,
+  adminNotes = null,
   requestKey = null
 }) {
   if (!VALID_REFUND_REASONS.includes(reasonCategory)) {
@@ -248,6 +249,9 @@ export async function createOrderRefundRequest(poolOrClient, {
     );
 
     const refund = refundRows[0];
+    if (adminId != null) {
+      await client.query('UPDATE refund_requests SET admin_notes = $2 WHERE id = $1', [refund.id, adminNotes]);
+    }
 
     // Record audit trail
     await client.query(
@@ -421,9 +425,29 @@ export async function approveRefundRequest(poolOrClient, {
       };
     }
 
-    const effectiveApprovedPaise = approvedAmountPaise && Number(approvedAmountPaise) > 0
-      ? Math.min(Number(approvedAmountPaise), req.requested_amount_paise)
-      : req.requested_amount_paise;
+    const effectiveApprovedPaise = approvedAmountPaise == null ? req.requested_amount_paise : Number(approvedAmountPaise);
+    if (!Number.isSafeInteger(effectiveApprovedPaise) || effectiveApprovedPaise <= 0 ||
+        effectiveApprovedPaise > req.requested_amount_paise || effectiveApprovedPaise > req.calculated_eligible_amount_paise) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'invalid_approved_amount', statusCode:400 };
+    }
+    if (!razorpayClient || !req.payment_id?.startsWith('pay_')) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'verified_gateway_required', statusCode:409 };
+    }
+    // Commit the intent before invoking the external gateway. A crash or uncertain
+    // gateway response leaves a processing request, which must be reconciled manually.
+    await client.query(
+      `UPDATE refund_requests SET status='processing', approved_amount_paise=$2, admin_notes=$3,
+        reviewed_by=$4, reviewed_at=NOW(), updated_at=NOW() WHERE id=$1`,
+      [refundRequestId, effectiveApprovedPaise, adminNotes, adminId]
+    );
+    await client.query(
+      `INSERT INTO refund_request_history (refund_request_id,previous_status,new_status,actor_type,actor_id,note)
+        VALUES ($1,'pending','processing','admin',$2,'Refund execution reserved')`,
+      [refundRequestId,adminId]
+    );
+    await client.query('COMMIT');
 
     let gatewayRefundId = null;
     let gatewayResponse = null;
@@ -440,37 +464,27 @@ export async function approveRefundRequest(poolOrClient, {
           },
           receipt: req.request_number
         });
+        if (!refundRes?.id || refundRes.payment_id !== req.payment_id ||
+            refundRes.amount !== effectiveApprovedPaise || refundRes.currency !== 'INR') {
+          throw new Error('Unexpected gateway refund response; reconciliation required');
+        }
         gatewayRefundId = refundRes.id;
         gatewayResponse = refundRes;
       } catch (gwErr) {
-        // Record failure in history and update request failure status
-        const errorMsg = gwErr.error?.description || gwErr.message || 'Razorpay refund execution failed';
+        const errorMsg = 'Gateway result uncertain; verify in Razorpay before taking further action.';
+        await client.query('BEGIN');
         await client.query(
-          `UPDATE refund_requests
-           SET status = 'failed', failure_reason = $2, admin_notes = $3, reviewed_by = $4, reviewed_at = NOW(), updated_at = NOW()
-           WHERE id = $1`,
-          [refundRequestId, errorMsg, adminNotes, adminId]
+          `UPDATE refund_requests SET failure_reason=$2,updated_at=NOW()
+            WHERE id=$1 AND status='processing'`, [refundRequestId,errorMsg]
         );
-
-        await client.query(
-          `INSERT INTO refund_request_history (refund_request_id, previous_status, new_status, actor_type, actor_id, note, payload)
-           VALUES ($1, 'pending', 'failed', 'admin', $2, $3, $4::jsonb)`,
-          [refundRequestId, adminId, `Gateway execution failed: ${errorMsg}`, JSON.stringify({ error: errorMsg })]
-        );
-
         await client.query('COMMIT');
-
-        return {
-          success: false,
-          error: 'gateway_refund_failed',
-          message: `Razorpay refund failed: ${errorMsg}`,
-          statusCode: 502
-        };
+        return { success:false, error:'refund_reconciliation_required', message:errorMsg, statusCode:502 };
       }
     }
 
-    // Update refund status to processed (or approved if manual)
-    const newStatus = gatewayRefundId ? 'processed' : 'approved';
+    const newStatus = gatewayResponse?.status === 'processed' ? 'processed'
+      : gatewayResponse?.status === 'failed' ? 'failed' : 'processing';
+    await client.query('BEGIN');
     await client.query(
       `UPDATE refund_requests
        SET status = $2,
@@ -488,12 +502,12 @@ export async function approveRefundRequest(poolOrClient, {
     // Record audit history
     await client.query(
       `INSERT INTO refund_request_history (refund_request_id, previous_status, new_status, actor_type, actor_id, note, payload)
-       VALUES ($1, 'pending', $2, 'admin', $3, $4, $5::jsonb)`,
+       VALUES ($1, 'processing', $2, 'admin', $3, $4, $5::jsonb)`,
       [refundRequestId, newStatus, adminId, adminNotes || 'Refund approved by administrator', JSON.stringify({ gatewayRefundId, approvedAmountPaise: effectiveApprovedPaise })]
     );
 
     // If subscription refund, record in entitlement ledger
-    if (req.subscription_id) {
+    if (req.subscription_id && newStatus !== 'failed') {
       await client.query(
         `INSERT INTO subscription_entitlement_ledger (
           subscription_id, customer_id, entry_type, days_delta, amount_paise, payment_id, refund_request_id, notes
@@ -503,10 +517,10 @@ export async function approveRefundRequest(poolOrClient, {
     }
 
     // If order refund, check if order is fully refunded
-    if (req.order_id) {
+    if (req.order_id && newStatus === 'processed') {
       const { rows: orderSum } = await client.query(
         `SELECT co.total_paise,
-                COALESCE(SUM(rr.approved_amount_paise) FILTER (WHERE rr.status IN ('approved', 'processed')), 0)::int as total_refunded
+                COALESCE(SUM(rr.approved_amount_paise) FILTER (WHERE rr.status = 'processed'), 0)::int as total_refunded
          FROM customer_orders co
          LEFT JOIN refund_requests rr ON rr.order_id = co.id
          WHERE co.id = $1
@@ -531,7 +545,7 @@ export async function approveRefundRequest(poolOrClient, {
       approvedAmountPaise: effectiveApprovedPaise,
       status: newStatus,
       gatewayRefundId,
-      message: `Refund of ₹${effectiveApprovedPaise / 100} approved successfully.`
+      message: newStatus === 'processed' ? 'Gateway confirmed refund processing.' : newStatus === 'failed' ? 'Gateway reported refund failure.' : 'Refund submitted; awaiting gateway confirmation.'
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
