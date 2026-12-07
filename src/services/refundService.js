@@ -244,9 +244,11 @@ export async function listAdminRefundRequests(poolOrClient, { status = null, req
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    params.push(Number(limit) || 50);
+    const parsedLimit = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 50)));
+    const parsedOffset = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(Number(offset) || 0)));
+    params.push(parsedLimit);
     const limitParam = `$${params.length}`;
-    params.push(Number(offset) || 0);
+    params.push(parsedOffset);
     const offsetParam = `$${params.length}`;
 
     const { rows } = await client.query(
@@ -260,7 +262,7 @@ export async function listAdminRefundRequests(poolOrClient, { status = null, req
        JOIN customers c ON c.id = rr.customer_id
        LEFT JOIN customers reviewer ON reviewer.id = rr.reviewed_by
        ${whereClause}
-       ORDER BY rr.created_at DESC
+       ORDER BY rr.created_at DESC, rr.id DESC
        LIMIT ${limitParam} OFFSET ${offsetParam}`,
       params
     );
@@ -275,7 +277,16 @@ export async function listAdminRefundRequests(poolOrClient, { status = null, req
        FROM refund_requests`
     );
 
+    const { rows: filteredCount } = await client.query(
+      `SELECT COUNT(*)::int AS total
+       FROM refund_requests rr JOIN customers c ON c.id = rr.customer_id
+       ${whereClause}`,
+      params.slice(0, -2)
+    );
     return {
+      total: Number(filteredCount[0].total),
+      limit: parsedLimit,
+      offset: parsedOffset,
       requests: rows.map(r => ({
         id: r.id,
         requestNumber: r.request_number,
