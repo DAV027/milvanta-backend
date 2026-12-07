@@ -6007,9 +6007,15 @@ app.post('/api/v1/payments/webhook', async (request, reply) => {
             const currNotes = typeof currentSub?.notes === 'object' && currentSub?.notes !== null ? currentSub.notes : {};
 
             const startDate = currNotes.startDate || (currentSub?.created_at ? formatDateYMD(new Date(currentSub.created_at)) : null);
+            const gatewayEndYMD = (subEntity.current_end && Number.isFinite(Number(subEntity.current_end)) && Number(subEntity.current_end) > 0)
+              ? new Date(Number(subEntity.current_end) * 1000).toISOString().slice(0, 10)
+              : null;
+            const effectivePaidThroughInput = (gatewayEndYMD && (!currNotes.paidThroughDate || gatewayEndYMD > currNotes.paidThroughDate))
+              ? gatewayEndYMD
+              : currNotes.paidThroughDate;
             const paidThroughYMD = derivePaidThroughDate({
               startDate,
-              paidThroughDate: currNotes.paidThroughDate,
+              paidThroughDate: effectivePaidThroughInput,
               current_end: subEntity.current_end,
               cost_per_day_paise: currentSub?.cost_per_day_paise,
               total_amount_paise: currentSub?.total_amount_paise,

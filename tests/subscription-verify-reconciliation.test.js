@@ -1741,11 +1741,11 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
         );
         assert.equal(delOrders.rows.length, 0, 'No delivery order should be generated prior to subscription start date');
 
-        // 3. Check getSubscriptionCalendar for current month (which is before futureDate)
+        // 3. Check getSubscriptionCalendar for current month (0-indexed month)
         const cal = await getSubscriptionCalendar(pool, {
           subscriptionId: subDb.rows[0].id,
           customerId: customerAId,
-          month: now.getMonth() + 1,
+          month: now.getMonth(),
           year: now.getFullYear()
         });
 
@@ -3329,6 +3329,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
         .update(`${mandateAuthPaymentId}|${subId}`)
         .digest('hex');
 
+      const futurePaidThrough = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 25 * 86400000));
       // Preceding webhook arrived first and already activated subscription #71 in DB:
       await pool.query(
         `INSERT INTO customer_subscriptions (
@@ -3344,7 +3345,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
           subscriptionId: subId,
           paidCount: 1,
           fulfillmentEntitled: true,
-          paidThroughDate: '2026-11-19',
+          paidThroughDate: futurePaidThrough,
           lastPaymentId: webhookCapturedPaymentId,
           gatewayStatus: 'active'
         })]
@@ -3386,7 +3387,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
         assert.equal(data.status, 'active');
         assert.equal(data.fulfillmentEntitled, true);
         assert.equal(data.paidCount, 1);
-        assert.equal(data.paidThroughDate, '2026-11-19');
+        assert.equal(data.paidThroughDate, futurePaidThrough);
 
         // Check database: lastPaymentId MUST NOT be overwritten by mandate payment reference!
         const dbRes = await pool.query('SELECT notes FROM customer_subscriptions WHERE razorpay_subscription_id = $1', [subId]);
@@ -4312,6 +4313,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
       const subId = `sub_status_71_${Date.now()}`;
       const paymentId = `pay_status_71_${Date.now()}`;
 
+      const futurePaidThrough = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 26 * 86400000));
       const insertRes = await pool.query(
         `INSERT INTO customer_subscriptions (
            customer_id, product_name, frequency, time_slot, quantity, quantity_num,
@@ -4327,7 +4329,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
           paidCount: 1,
           fulfillmentEntitled: true,
           billingStatus: 'completed',
-          paidThroughDate: '2026-11-20',
+          paidThroughDate: futurePaidThrough,
           lastPaymentId: paymentId
         })]
       );
@@ -4350,7 +4352,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
       assert.equal(data.fulfillmentEntitled, true);
       assert.equal(data.isPaid, true);
       assert.equal(data.paidCount, 1);
-      assert.equal(data.paidThroughDate, '2026-11-20');
+      assert.equal(data.paidThroughDate, futurePaidThrough);
       assert.equal(data.lastPaymentId, paymentId);
     });
 
@@ -4474,6 +4476,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
 
     it('14.11 GET /api/v1/subscriptions/status/:id: alias route operates identically to :id/status', async () => {
       const subId = `sub_status_alias_${Date.now()}`;
+      const futurePaidThrough = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 26 * 86400000));
       await pool.query(
         `INSERT INTO customer_subscriptions (
            customer_id, product_name, frequency, time_slot, quantity, quantity_num,
@@ -4488,7 +4491,7 @@ describe('Milvanta Subscription Verification, Payment Integrity & Schema Reconci
           subscriptionId: subId,
           lastPaymentId: 'pay_alias_123',
           fulfillmentEntitled: true,
-          paidThroughDate: '2026-11-20',
+          paidThroughDate: futurePaidThrough,
           paidCount: 1
         })]
       );

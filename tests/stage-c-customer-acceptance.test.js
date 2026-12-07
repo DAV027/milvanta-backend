@@ -95,6 +95,7 @@ describe('STAGE C — Complete Customer Acceptance Tests (All 20 Scenarios)', ()
 
     pool = testSetup.pool;
     schemaName = testSetup.schemaName;
+    await pool.query('UPDATE milk_capacity_defaults SET is_confirmed = TRUE, daily_litres = 100');
     client = await pool.connect();
     hasRealDb = true;
   });
@@ -237,17 +238,19 @@ describe('STAGE C — Complete Customer Acceptance Tests (All 20 Scenarios)', ()
     assert.equal(signature, expected);
 
     if (hasRealDb) {
+      const paidThrough = getFutureYMD(30);
       await client.query(`
         UPDATE customer_subscriptions
         SET status = 'active',
-            notes = jsonb_set(
-              jsonb_set(COALESCE(notes, '{}'::jsonb), '{lastPaymentId}', to_jsonb($2::text)),
-              '{fulfillmentEntitled}',
-              'true'::jsonb
+            notes = COALESCE(notes, '{}'::jsonb) || jsonb_build_object(
+              'lastPaymentId', $2::text,
+              'fulfillmentEntitled', true,
+              'paidCount', 1,
+              'paidThroughDate', $3::text
             ),
             updated_at = NOW()
         WHERE id = $1
-      `, [cowSubId, mockPaymentId]);
+      `, [cowSubId, mockPaymentId, paidThrough]);
 
       const check = await client.query('SELECT status FROM customer_subscriptions WHERE id = $1', [cowSubId]);
       assert.equal(check.rows[0].status, 'active');
@@ -281,6 +284,7 @@ describe('STAGE C — Complete Customer Acceptance Tests (All 20 Scenarios)', ()
     assert.equal(dailyRatePaise, 6500, 'Buffalo milk 0.5L must be ₹65/day (6500 paise)');
 
     if (hasRealDb) {
+      const bufPaidThrough = getFutureYMD(30);
       const res = await client.query(`
         INSERT INTO customer_subscriptions (
           customer_id, product_name, quantity, time_slot, frequency,
@@ -290,9 +294,9 @@ describe('STAGE C — Complete Customer Acceptance Tests (All 20 Scenarios)', ()
           $1, 'Pure Buffalo Milk', '0.5 Litre', '6:00 AM – 7:00 AM', 'Daily (Every Morning)',
           6500, 195000, 'active', 'Tomorrow, 6:00 AM',
           'month', '1 Month (30 Days)',
-          '{"lastPaymentId":"pay_buf_acceptance","paidCount":1,"fulfillmentEntitled":true}'::jsonb
+          jsonb_build_object('lastPaymentId', 'pay_buf_acceptance', 'paidCount', 1, 'fulfillmentEntitled', true, 'paidThroughDate', $2::text)
         ) RETURNING id
-      `, [customerId]);
+      `, [customerId, bufPaidThrough]);
 
       bufSubId = res.rows[0].id;
 
