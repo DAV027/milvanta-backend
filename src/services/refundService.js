@@ -436,6 +436,55 @@ export async function approveRefundRequest(poolOrClient, {
       await client.query('ROLLBACK');
       return { success:false, error:'verified_gateway_required', statusCode:409 };
     }
+    // Serialize approvals sharing a payment, even when the requests have different IDs.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['refund:' + req.payment_id]);
+    // Verify the live gateway balance, not just the historical request snapshot.
+    let gatewayPayment;
+    try {
+      gatewayPayment = await razorpayClient.payments.fetch(req.payment_id);
+    } catch {
+      await client.query('ROLLBACK');
+      return { success:false, error:'payment_balance_unavailable', statusCode:502 };
+    }
+    const amount = gatewayPayment?.amount;
+    const gatewayRefunded = gatewayPayment?.amount_refunded;
+    if (gatewayPayment?.id !== req.payment_id || gatewayPayment.currency !== req.currency ||
+        gatewayPayment.status !== 'captured' || !Number.isSafeInteger(amount) || amount <= 0 ||
+        !Number.isSafeInteger(gatewayRefunded) || gatewayRefunded < 0 || gatewayRefunded > amount) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'payment_balance_review_required', statusCode:409 };
+    }
+    if (req.order_id) {
+      const { rows: orders } = await client.query(
+        `SELECT co.total_paise FROM customer_orders co
+           JOIN payment_orders po ON (po.customer_order_id=co.id OR
+             (po.customer_order_id IS NULL AND po.razorpay_order_id=co.razorpay_order_id))
+          WHERE co.id=$1 AND co.customer_id=$2 AND co.payment_status='paid'
+            AND po.razorpay_payment_id=$3 AND po.status='captured' AND po.currency=$4
+            AND po.amount_paise=co.total_paise`,
+        [req.order_id, req.customer_id, req.payment_id, req.currency]
+      );
+      if (orders.length !== 1 || Number(orders[0].total_paise) !== amount) {
+        await client.query('ROLLBACK');
+        return { success:false, error:'payment_balance_review_required', statusCode:409 };
+      }
+    }
+    const { rows: [balance] } = await client.query(
+      `SELECT COALESCE(SUM(approved_amount_paise) FILTER (WHERE status='processed'),0) AS settled,
+              COALESCE(SUM(CASE WHEN status='pending' THEN requested_amount_paise
+                 ELSE COALESCE(approved_amount_paise,requested_amount_paise) END)
+                 FILTER (WHERE status IN ('pending','approved','processing')),0) AS reserved
+         FROM refund_requests WHERE payment_id=$1 AND id<>$2`,
+      [req.payment_id, req.id]
+    );
+    const localSettled = Number(balance.settled);
+    const localReserved = Number(balance.reserved);
+    // Conservative if an external refund has not yet been imported; do not release reservations.
+    const available = amount - Math.max(localSettled, gatewayRefunded) - localReserved;
+    if (!Number.isSafeInteger(available) || effectiveApprovedPaise > available) {
+      await client.query('ROLLBACK');
+      return { success:false, error:'refund_amount_exceeds_current_balance', statusCode:409 };
+    }
     // Commit the intent before invoking the external gateway. A crash or uncertain
     // gateway response leaves a processing request, which must be reconciled manually.
     await client.query(
