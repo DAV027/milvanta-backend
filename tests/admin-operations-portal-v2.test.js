@@ -223,6 +223,22 @@ describe('Milvanta Admin Operations Portal V2 Suite', () => {
     });
   });
 
+  it('returns compatible filtered refund pagination, including empty results', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/refunds?status=__not_a_real_status__&limit=5&offset=0',
+      headers: getAuthHeaders(adminToken)
+    });
+    assert.equal(res.statusCode, 200);
+    const data = res.json();
+    assert.deepEqual(data.requests, []);
+    assert.deepEqual(data.refunds, []);
+    assert.equal(data.total, 0);
+    assert.equal(data.limit, 5);
+    assert.equal(data.offset, 0);
+    assert.match(res.headers['cache-control'], /no-store/);
+  });
+
   describe('3. Milk Subscriptions Management & Details Drawer', () => {
     it('GET /api/v1/admin/subscriptions: returns enriched subscriptions with paid-through and remaining days', async () => {
       const res = await app.inject({
@@ -269,6 +285,10 @@ describe('Milvanta Admin Operations Portal V2 Suite', () => {
       assert.equal(data.order.order_number, testOrderNumber);
       assert.ok(Array.isArray(data.history));
       assert.ok(Array.isArray(data.refunds));
+      assert.equal(data.order.items[0].name, 'A2 Cow Ghee 500ml');
+      assert.equal(data.order.items[0].unitPricePaise, 150000);
+      assert.equal(data.order.items[0].lineTotalPaise, 150000);
+      assert.equal(data.order.items[0].pricePaise, 150000);
     });
   });
 
