@@ -29,6 +29,8 @@ import {
 } from '../src/services/subscriptionService.js';
 import {
   calculateOrderRefundEligibility,
+  normalizeRefundItems,
+  calculateSelectedRefund,
   createOrderRefundRequest,
   listAdminRefundRequests,
   approveRefundRequest,
@@ -387,6 +389,16 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       assert.strictEqual(el.items.length, 2);
     });
 
+    it('uses only stored order amounts and rejects invalid or duplicated lines', () => {
+      const items = normalizeRefundItems([{productId:1, quantity:2, unitPricePaise:6000, lineTotalPaise:12000}]);
+      assert.equal(calculateSelectedRefund(items,[{index:0,quantity:1,pricePaise:999999}],12000).amount,6000);
+      assert.ok(calculateSelectedRefund(items,[{index:0,quantity:1},{index:0,quantity:1}],12000).error);
+      assert.ok(calculateSelectedRefund(items,[{index:0,quantity:3}],12000).error);
+      assert.ok(calculateSelectedRefund(items,[{index:0,quantity:2}],10000).error);
+      assert.ok(calculateSelectedRefund(items,[],12000).error);
+      assert.equal(calculateSelectedRefund(items,null,12000).amount,12000);
+    });
+
     it('creates partial order refund request for specific damaged item', async () => {
       const reqRes = await createOrderRefundRequest(pool, {
         orderNumber: testOrderNumber,
@@ -394,8 +406,9 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
         reasonCategory: 'damaged_item',
         reasonDetail: 'Glass jar seal broken during courier delivery',
         customerNotes: 'Jar was leaking on arrival',
+        requestKey: 'order_refund_test_001',
         selectedItems: [
-          { productId: 10, name: 'Bespoke Mango Pickle (500g)', quantity: 1, pricePaise: 45000 }
+          { productId: 10, name: 'Bespoke Mango Pickle (500g)', quantity: 1, pricePaise: 999999 }
         ]
       });
 
@@ -409,6 +422,20 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       const { rows: rfRows } = await pool.query('SELECT * FROM refund_requests WHERE id = $1', [reqRes.refundRequest.id]);
       assert.strictEqual(rfRows[0].request_type, 'order');
       assert.strictEqual(rfRows[0].payment_id, 'pay_test_order_789');
+    });
+
+    it('replays a request key and blocks concurrent new requests while one is pending', async () => {
+      const base = {orderNumber:testOrderNumber, customerId, reasonCategory:'damaged_item', selectedItems:[{productId:10,quantity:1}]};
+      const replay = await createOrderRefundRequest(pool,{...base,requestKey:'order_refund_test_001'});
+      assert.equal(replay.success,true);
+      assert.equal(replay.replayed,true);
+      const results = await Promise.all([
+        createOrderRefundRequest(pool,{...base,requestKey:'order_refund_test_002'}),
+        createOrderRefundRequest(pool,{...base,requestKey:'order_refund_test_003'})
+      ]);
+      for(const result of results) assert.equal(result.error,'refund_already_pending');
+      const {rows} = await pool.query('SELECT COUNT(*)::int AS count FROM refund_requests WHERE order_id=$1',[testOrderId]);
+      assert.equal(rows[0].count,1);
     });
 
     it('subsequent eligibility calculation decrements pending refund from available balance', async () => {
