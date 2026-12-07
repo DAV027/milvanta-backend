@@ -4633,6 +4633,41 @@ app.get('/api/v1/admin/orders/:orderNumber/details', { preHandler: app.requireAd
     [orderNumber]
   );
 
+  // Read persisted gateway evidence, not payment IDs supplied by the browser.
+  // Legacy payment rows may lack customer_order_id; never borrow rows linked to another order.
+  const { rows: paymentAttempts } = await pool.query(
+    `SELECT razorpay_order_id, razorpay_payment_id, amount_paise, currency, status, created_at, updated_at
+     FROM payment_orders
+     WHERE customer_order_id = $1
+        OR (customer_order_id IS NULL AND razorpay_order_id = $2)
+     ORDER BY created_at DESC, razorpay_order_id DESC`,
+    [order.id, order.razorpay_order_id ?? null]
+  );
+  const matchingCaptures = paymentAttempts.filter(p =>
+    p.status === 'captured' && typeof p.razorpay_payment_id === 'string' &&
+    p.razorpay_payment_id.startsWith('pay_') && p.currency === 'INR' &&
+    Number(p.amount_paise) === Number(order.total_paise)
+  );
+  const captured = matchingCaptures.length === 1 ? matchingCaptures[0] : null;
+  const payment = {
+    verificationStatus: matchingCaptures.length > 1 ? 'multiple_captures_review_required'
+      : captured ? 'verified_capture'
+      : paymentAttempts.some(p => p.status === 'captured') || ['paid', 'refunded'].includes(order.payment_status)
+        ? 'review_required' : 'not_captured',
+    orderPaymentStatus: order.payment_status,
+    gateway: 'razorpay',
+    paymentId: captured?.razorpay_payment_id ?? null,
+    gatewayOrderId: captured?.razorpay_order_id ?? order.razorpay_order_id ?? null,
+    capturedAmountPaise: captured ? Number(captured.amount_paise) : null,
+    currency: captured?.currency ?? null,
+    evidenceUpdatedAt: captured?.updated_at ?? null,
+    attempts: paymentAttempts.map(p => ({
+      gatewayOrderId: p.razorpay_order_id, paymentId: p.razorpay_payment_id,
+      amountPaise: Number(p.amount_paise), currency: p.currency, status: p.status,
+      createdAt: p.created_at, updatedAt: p.updated_at
+    }))
+  };
+
   reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   // Project historical amounts for display only. Never reprice from the live catalog.
   const asNonnegativeInteger = value => {
@@ -4658,6 +4693,7 @@ app.get('/api/v1/admin/orders/:orderNumber/details', { preHandler: app.requireAd
   }) : order.items;
   return reply.send({
     order: { ...order, items },
+    payment,
     history: history.map(h => ({
       ...h,
       order_status: h.new_status ?? h.order_status,
