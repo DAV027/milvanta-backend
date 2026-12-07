@@ -29,7 +29,8 @@ export function generateRefundRequestNumber(type = 'ord') {
 export function normalizeRefundItems(raw) {
   if (!Array.isArray(raw)) return [];
   const integer = v => v != null && v !== '' && typeof v !== 'boolean' && Number.isSafeInteger(Number(v)) && Number(v) >= 0 ? Number(v) : null;
-  return raw.map((item,index) => {
+  return raw.map((entry,index) => {
+    const item = entry && typeof entry === 'object' ? entry : {};
     const quantity=integer(item.quantity);
     const explicitLine=integer(item.lineTotalPaise ?? item.line_total_paise);
     const legacyRupees=typeof item.price === 'number' && Number.isFinite(item.price) ? integer(Math.round(item.price*100)) : null;
