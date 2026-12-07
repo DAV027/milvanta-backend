@@ -456,15 +456,15 @@ export async function approveRefundRequest(poolOrClient, {
     }
     if (req.order_id) {
       const { rows: orders } = await client.query(
-        `SELECT co.total_paise FROM customer_orders co
+        `SELECT co.total_paise,po.razorpay_payment_id FROM customer_orders co
            JOIN payment_orders po ON (po.customer_order_id=co.id OR
              (po.customer_order_id IS NULL AND po.razorpay_order_id=co.razorpay_order_id))
           WHERE co.id=$1 AND co.customer_id=$2 AND co.payment_status='paid'
-            AND po.razorpay_payment_id=$3 AND po.status='captured' AND po.currency=$4
+            AND po.razorpay_payment_id IS NOT NULL AND po.status='captured' AND po.currency=$3
             AND po.amount_paise=co.total_paise`,
-        [req.order_id, req.customer_id, req.payment_id, req.currency]
+        [req.order_id, req.customer_id, req.currency]
       );
-      if (orders.length !== 1 || Number(orders[0].total_paise) !== amount) {
+      if (orders.length !== 1 || orders[0].razorpay_payment_id !== req.payment_id || Number(orders[0].total_paise) !== amount) {
         await client.query('ROLLBACK');
         return { success:false, error:'payment_balance_review_required', statusCode:409 };
       }
@@ -480,8 +480,9 @@ export async function approveRefundRequest(poolOrClient, {
     const localSettled = Number(balance.settled);
     const localReserved = Number(balance.reserved);
     // Conservative if an external refund has not yet been imported; do not release reservations.
-    const available = amount - Math.max(localSettled, gatewayRefunded) - localReserved;
-    if (!Number.isSafeInteger(available) || effectiveApprovedPaise > available) {
+    const available = amount - gatewayRefunded - localReserved;
+    if (!Number.isSafeInteger(localSettled) || localSettled > gatewayRefunded ||
+        !Number.isSafeInteger(localReserved) || !Number.isSafeInteger(available) || effectiveApprovedPaise > available) {
       await client.query('ROLLBACK');
       return { success:false, error:'refund_amount_exceeds_current_balance', statusCode:409 };
     }
