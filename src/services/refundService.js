@@ -535,6 +535,11 @@ export async function approveRefundRequest(poolOrClient, {
     const newStatus = gatewayResponse?.status === 'processed' ? 'processed'
       : gatewayResponse?.status === 'failed' ? 'failed' : 'processing';
     await client.query('BEGIN');
+    const { rows: [current] } = await client.query('SELECT status,gateway_refund_id FROM refund_requests WHERE id=$1 FOR UPDATE',[refundRequestId]);
+    if (current?.status !== 'processing' || (current.gateway_refund_id && current.gateway_refund_id !== gatewayRefundId)) {
+      await client.query('ROLLBACK');
+      return { success:false,error:'refund_reconciliation_required',statusCode:409 };
+    }
     await client.query(
       `UPDATE refund_requests
        SET status = $2,
@@ -603,6 +608,81 @@ export async function approveRefundRequest(poolOrClient, {
   } finally {
     release();
   }
+}
+
+/**
+ * Recover a previously initiated refund from independently fetched gateway evidence.
+ * No refund creation or retry occurs here. Unknown/ambiguous results remain reserved.
+ */
+export async function reconcileRefundRequest(poolOrClient, { refundRequestId, gatewayRefundId, adminId, razorpayClient }) {
+  const { client, release } = await acquireClient(poolOrClient);
+  try {
+    await client.query('BEGIN');
+    const fail = async (error,statusCode=409) => {
+      await client.query('ROLLBACK');
+      return {success:false,error,statusCode};
+    };
+    const { rows: [req] } = await client.query('SELECT * FROM refund_requests WHERE id=$1 FOR UPDATE',[refundRequestId]);
+    if (!req) return await fail('refund_request_not_found',404);
+    if (!['processing','processed','failed'].includes(req.status)) return await fail('refund_not_reconcilable');
+    const id = gatewayRefundId ?? req.gateway_refund_id;
+    if (typeof id !== 'string' || !/^rfnd_[A-Za-z0-9_]+$/.test(id)) return await fail('gateway_refund_id_required',400);
+    if (req.gateway_refund_id && id !== req.gateway_refund_id) return await fail('gateway_refund_id_mismatch');
+    if (req.status !== 'processing') {
+      if (req.gateway_refund_id === id) {
+        await client.query('COMMIT');
+        return {success:true,replayed:true,status:req.status,gatewayRefundId:id};
+      }
+      return await fail('refund_not_reconcilable');
+    }
+    if (!req.gateway_refund_id && !req.failure_reason &&
+        (!req.reviewed_at || Date.now()-new Date(req.reviewed_at).getTime()<300000)) return await fail('refund_execution_in_progress');
+    let entity;
+    try { entity = await razorpayClient.payments.fetchRefund(req.payment_id,id); }
+    catch { return await fail('gateway_refund_lookup_failed',502); }
+    if (entity?.id !== id || entity.payment_id !== req.payment_id || entity.amount !== req.approved_amount_paise ||
+        entity.currency !== req.currency || (!req.gateway_refund_id && entity.receipt !== req.request_number) ||
+        !['pending','processed','failed'].includes(entity.status)) return await fail('gateway_refund_evidence_mismatch');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['refund-id:'+id]);
+    const {rows: duplicates} = await client.query('SELECT id FROM refund_requests WHERE gateway_refund_id=$1 AND id<>$2',[id,req.id]);
+    if (duplicates.length) return await fail('gateway_refund_already_linked');
+    const status = entity.status === 'pending' ? 'processing' : entity.status;
+    await client.query(
+      `UPDATE refund_requests SET status=$2,gateway_refund_id=$3,gateway_response=$4::jsonb,
+        failure_reason=CASE WHEN $2='failed' THEN 'Gateway confirmed refund failure' ELSE NULL END,
+        updated_at=NOW() WHERE id=$1`,
+      [req.id,status,id,JSON.stringify(entity)]
+    );
+    if (req.status !== status || !req.gateway_refund_id) {
+      await client.query(
+        `INSERT INTO refund_request_history (refund_request_id,previous_status,new_status,actor_type,actor_id,note,payload)
+           VALUES ($1,$2,$3,'admin',$4,'Verified refund reconciliation',$5::jsonb)`,
+        [req.id,req.status,status,adminId,JSON.stringify(entity)]
+      );
+    }
+    if (status==='processed' && req.order_id) {
+      await client.query(
+        `UPDATE customer_orders co SET payment_status='refunded',updated_at=NOW()
+          WHERE co.id=$1 AND co.payment_status='paid' AND co.total_paise <=
+          (SELECT COALESCE(SUM(approved_amount_paise),0) FROM refund_requests WHERE order_id=co.id AND status='processed')`,
+        [req.order_id]
+      );
+    }
+    if (status==='processed' && req.subscription_id) {
+      await client.query(
+        `INSERT INTO subscription_entitlement_ledger
+          (subscription_id,customer_id,entry_type,days_delta,amount_paise,payment_id,refund_request_id,notes)
+          SELECT $1,$2,'refund_settled',0,$3,$4,$5,'Verified gateway reconciliation'
+          WHERE NOT EXISTS (SELECT 1 FROM subscription_entitlement_ledger WHERE refund_request_id=$5 AND entry_type='refund_settled')`,
+        [req.subscription_id,req.customer_id,req.approved_amount_paise,req.payment_id,req.id]
+      );
+    }
+    await client.query('COMMIT');
+    return {success:true,status,gatewayRefundId:id};
+  } catch (err) {
+    await client.query('ROLLBACK').catch(()=>{});
+    throw err;
+  } finally { release(); }
 }
 
 /**
