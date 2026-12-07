@@ -1785,27 +1785,66 @@ function renderCatalog() {
   const titleElem = $('#sectionTitle');
   const subtitleElem = $('#sectionSubtitle');
 
-  // Toggle View All button text and state if present
+  const isMilkShowcase = !state.searchTerm
+    && state.viewMode !== 'grid'
+    && state.selectedCategory === 'Fresh Milk'
+    && list.length > 0
+    && list.length <= 2
+    && list.every((p) => isFreshMilkProduct(p));
+
+  const isGridMode = !isMilkShowcase && (state.viewMode === 'grid' || Boolean(state.searchTerm) || state.selectedCategory === 'All');
+
+  // Toggle View All button text and state
   if (viewAllBtn) {
-    viewAllBtn.style.display = 'none';
+    viewAllBtn.style.display = '';
+    if (isGridMode) {
+      viewAllBtn.innerHTML = 'View As Carousel <span aria-hidden="true">⟲</span>';
+      viewAllBtn.classList.add('is-active');
+    } else {
+      viewAllBtn.innerHTML = 'View All <span aria-hidden="true">→</span>';
+      viewAllBtn.classList.remove('is-active');
+    }
   }
 
-  // Ensure container operates in static showcase grid mode
-  if (wrapper) {
-    wrapper.classList.remove('is-grid-view');
-    wrapper.classList.add('milk-showcase-container');
+  // Toggle container layout: Milk Showcase vs Grid vs 3D Carousel
+  if (isMilkShowcase) {
+    if (wrapper) {
+      wrapper.classList.remove('is-grid-view');
+      wrapper.classList.add('milk-showcase-container');
+    }
+    container.classList.remove('is-grid-view');
+    container.classList.add('milk-showcase-grid');
+    container.style.transform = 'none';
+    if (prevBtn) prevBtn.style.display = 'none';
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (dotsContainer) dotsContainer.style.display = 'none';
+  } else if (isGridMode) {
+    if (wrapper) {
+      wrapper.classList.remove('milk-showcase-container');
+      wrapper.classList.add('is-grid-view');
+    }
+    container.classList.remove('milk-showcase-grid');
+    container.classList.add('is-grid-view');
+    container.style.transform = 'none';
+    if (prevBtn) prevBtn.style.display = 'none';
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (dotsContainer) dotsContainer.style.display = 'none';
+  } else {
+    if (wrapper) {
+      wrapper.classList.remove('milk-showcase-container', 'is-grid-view');
+    }
+    container.classList.remove('milk-showcase-grid', 'is-grid-view');
+    if (prevBtn) prevBtn.style.display = '';
+    if (nextBtn) nextBtn.style.display = '';
+    if (dotsContainer) dotsContainer.style.display = '';
   }
-  container.classList.remove('is-grid-view');
-  container.classList.add('milk-showcase-grid');
-  container.style.transform = 'none';
-
-  if (prevBtn) prevBtn.style.display = 'none';
-  if (nextBtn) nextBtn.style.display = 'none';
-  if (dotsContainer) dotsContainer.style.display = 'none';
 
   if (state.searchTerm) {
     if (titleElem) titleElem.textContent = `Search results for "${state.searchTerm}"`;
     if (subtitleElem) subtitleElem.textContent = `Showing products matching "${state.searchTerm}"`;
+  } else if (isGridMode && state.selectedCategory === 'All') {
+    if (titleElem) titleElem.textContent = 'All Products';
+    if (subtitleElem) subtitleElem.textContent = 'Explore our full artisanal collection of pure dairy, wholesome bakery, and authentic pickles.';
   } else {
     const meta = CATEGORY_META[state.selectedCategory] || {
       title: 'Pure Fresh Milk',
@@ -1829,111 +1868,243 @@ function renderCatalog() {
     return;
   }
 
+  // Clamp carousel index for multi-product carousel
+  if (state.carouselIndex >= list.length) state.carouselIndex = Math.max(0, list.length - 1);
+  if (state.carouselIndex < 0) state.carouselIndex = 0;
+
   list.forEach((p, index) => {
     const card = document.createElement('article');
     card.className = 'product-card';
     card.dataset.id = p.id;
+    card.dataset.productId = p.id;
     card.dataset.index = index;
     card.tabIndex = 0;
     card.setAttribute('role', 'group');
-    card.setAttribute('aria-label', `${p.name}, starting from ₹${p.price}.`);
 
     const dietClass = p.isVeg ? 'veg' : 'non-veg';
     const dietTitle = p.isVeg ? 'Vegetarian' : 'Non-Vegetarian';
     const features = getProductFeatures(p);
-
-    const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
     const isMilkProduct = isFreshMilkProduct(p);
     const isNonMilkOutOfStock = !isMilkProduct && Number.isFinite(Number(p.stockQuantity)) && Number(p.stockQuantity) <= 0;
 
-    const displayBadge = isMilkProduct
-      ? 'Daily Subscription'
-      : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge);
-    const badgeClass = isMilkProduct
-      ? 'product-card-badge sub-badge'
-      : (isNonMilkOutOfStock ? 'product-card-badge is-out-of-stock' : 'product-card-badge');
+    card.setAttribute('aria-label', `${p.name}, starting from ₹${p.price}${isNonMilkOutOfStock ? ', Out of Stock' : ''}.`);
 
-    const highlightsHtml = features.map(f => `
-      <li class="quality-item">
-        <span class="quality-icon" aria-hidden="true">${f.icon}</span>
-        <span class="quality-text">${escapeHtml(f.text)}</span>
-      </li>
-    `).join('');
+    if (isMilkShowcase) {
+      const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
+      const displayBadge = 'Daily Subscription';
+      const badgeClass = 'product-card-badge sub-badge';
 
-    card.innerHTML = `
-      <div class="product-image">
-        ${displayBadge ? `<span class="${badgeClass}">${escapeHtml(displayBadge)}</span>` : ''}
-        <span class="fssai-indicator ${dietClass}" title="${dietTitle}"></span>
-        <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" decoding="async" loading="lazy"${p.imagePosition ? ` style="object-position: ${p.imagePosition};"` : ''}>
-      </div>
-      <div class="card-body">
-        <div class="card-header-block">
-          <span class="card-eyebrow">${isMilkProduct ? 'FARM FRESH DAILY' : escapeHtml(p.category || 'MILVANTA COLLECTION')}</span>
-          <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
+      const highlightsHtml = features.map(f => `
+        <li class="quality-item">
+          <span class="quality-icon" aria-hidden="true">${f.icon}</span>
+          <span class="quality-text">${escapeHtml(f.text)}</span>
+        </li>
+      `).join('');
+
+      card.innerHTML = `
+        <div class="product-image">
+          ${displayBadge ? `<span class="${badgeClass}">${escapeHtml(displayBadge)}</span>` : ''}
+          <span class="fssai-indicator ${dietClass}" title="${dietTitle}"></span>
+          <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" decoding="async" loading="lazy"${p.imagePosition ? ` style="object-position: ${p.imagePosition};"` : ''}>
         </div>
-        <div class="card-price-row">
-          <div class="card-price-left">
-            <span class="price-from">From </span>
-            <span class="card-price-val">₹${Number(p.price).toFixed(0)}</span>
-            <span class="card-size-label">/ ${escapeHtml(unitText)}</span>
+        <div class="card-body">
+          <div class="card-header-block">
+            <span class="card-eyebrow">FARM FRESH DAILY</span>
+            <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
           </div>
-          <span class="card-pack-pill">${isMilkProduct ? '500 ml · 1 Litre' : escapeHtml(p.size || unitText)}</span>
-        </div>
-        <ul class="card-quality-list">
-          ${highlightsHtml}
-        </ul>
-        ${isMilkProduct ? `
+          <div class="card-price-row">
+            <div class="card-price-left">
+              <span class="price-from">From </span>
+              <span class="card-price-val">₹${Number(p.price).toFixed(0)}</span>
+              <span class="card-size-label">/ ${escapeHtml(unitText)}</span>
+            </div>
+            <span class="card-pack-pill">500 ml · 1 Litre</span>
+          </div>
+          <ul class="card-quality-list">
+            ${highlightsHtml}
+          </ul>
           <div class="card-milk-choices">
             <button type="button" class="btn-milk-choice btn-milk-buy-once" data-milk-action="onetime" data-product-id="${p.id}" aria-label="Buy ${escapeHtml(p.name)} once">Buy Once</button>
             <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="subscription" data-product-id="${p.id}" aria-label="Daily subscription for ${escapeHtml(p.name)}">Daily Subscription</button>
           </div>
-        ` : `
-          <div class="card-capacity-status ${isNonMilkOutOfStock ? 'is-out' : 'is-available'}">
-            <span class="capacity-dot"></span>
-            <span class="capacity-text">
-              ${isNonMilkOutOfStock ? 'Currently out of stock' : 'In Stock · Available to order'}
-            </span>
-          </div>
-          <div class="card-milk-choices">
-            ${isNonMilkOutOfStock ? `
-              <button type="button" class="btn-milk-choice btn-milk-disabled" disabled>Out of Stock</button>
-            ` : `
-              <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="onetime" data-product-id="${p.id}" aria-label="View ${escapeHtml(p.name)} details">View Details</button>
+        </div>
+      `;
+
+      card.querySelectorAll('.btn-milk-choice').forEach((choiceBtn) => {
+        choiceBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const mode = choiceBtn.dataset.milkAction || 'onetime';
+          openProductModal(p.id, mode);
+        });
+      });
+
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('.card-round-cart-btn') || event.target.closest('.btn-milk-choice')) return;
+        openProductModal(p.id, 'onetime');
+      });
+    } else {
+      const pricePrefix = p.variants && p.variants.length > 1
+        ? '<span class="price-from" style="font-size:0.76rem;color:var(--text-muted);font-weight:600;margin-right:2px;">From </span>'
+        : '';
+      const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '';
+      const unitLabel = unitText ? `<span class="card-size-label">/ ${escapeHtml(unitText)}</span>` : '';
+
+      const featuresHtml = features.map(f => `
+        <span class="card-pill-tag">
+          <span class="pill-icon">${f.icon}</span>
+          <span>${escapeHtml(f.text)}</span>
+        </span>
+      `).join('');
+
+      const displayBadge = isMilkProduct
+        ? 'Daily Subscription'
+        : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge);
+      const badgeClass = isMilkProduct
+        ? 'product-card-badge sub-badge'
+        : (isNonMilkOutOfStock ? 'product-card-badge is-out-of-stock' : 'product-card-badge');
+
+      card.innerHTML = `
+        <div class="product-image">
+          ${displayBadge ? `<span class="${badgeClass}">${escapeHtml(displayBadge)}</span>` : ''}
+          <span class="fssai-indicator ${dietClass}" title="${dietTitle}"></span>
+          <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" decoding="async" loading="lazy"${p.imagePosition ? ` style="object-position: ${p.imagePosition};"` : ''}>
+        </div>
+        <div class="card-body">
+          <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
+          <div class="card-price-row">
+            <div class="card-price-left">
+              <span class="card-price-val">${pricePrefix}₹${Number(p.price).toFixed(0)}</span>
+              ${unitLabel}
+            </div>
+            ${isMilkProduct ? '' : `
+              <button type="button" class="card-round-cart-btn" data-card-cart="${p.id}" aria-label="${isNonMilkOutOfStock ? `${escapeHtml(p.name)} out of stock` : `Add ${escapeHtml(p.name)} to cart`}" title="${isNonMilkOutOfStock ? 'Out of Stock' : 'Add to cart'}"${isNonMilkOutOfStock ? ' disabled' : ''}>
+                <svg viewBox="0 0 24 24"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49c.08-.14.12-.31.12-.48 0-.55-.45-1-1-1H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z"/></svg>
+              </button>
             `}
           </div>
-        `}
-      </div>
-    `;
+          <div class="card-feature-pills">
+            ${featuresHtml}
+          </div>
+          ${isMilkProduct ? `
+            <div class="card-milk-choices" style="margin-top: 12px;">
+              <button type="button" class="btn-milk-choice btn-milk-buy-once" data-milk-action="onetime" data-product-id="${p.id}" aria-label="Buy ${escapeHtml(p.name)} once">Buy Once</button>
+              <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="subscription" data-product-id="${p.id}" aria-label="Daily subscription for ${escapeHtml(p.name)}">Daily Subscription</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
 
-    // Dual purchase choices on milk card
-    card.querySelectorAll('.btn-milk-choice').forEach((choiceBtn) => {
-      choiceBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const mode = choiceBtn.dataset.milkAction || 'onetime';
-        openProductModal(p.id, mode);
+      card.querySelectorAll('.card-round-cart-btn').forEach((roundBtn) => {
+        if (!isNonMilkOutOfStock) {
+          roundBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            addToCart(p.id, 1, p.variants && p.variants.length ? p.variants[0] : null);
+          });
+        }
       });
-    });
 
-    // Clicking anywhere on product card opens product detail modal
-    card.addEventListener('click', (event) => {
-      if (event.target.closest('.card-round-cart-btn') || event.target.closest('.btn-milk-choice')) return;
-      openProductModal(p.id, 'onetime');
-    });
+      card.querySelectorAll('.btn-milk-choice').forEach((choiceBtn) => {
+        choiceBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const mode = choiceBtn.dataset.milkAction || 'onetime';
+          openProductModal(p.id, mode);
+        });
+      });
+
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('.card-round-cart-btn') || event.target.closest('.btn-milk-choice')) return;
+        if (!isGridMode) {
+          const idx = Number(card.dataset.index);
+          if (!isNaN(idx) && idx !== state.carouselIndex) {
+            state.carouselIndex = idx;
+            updateCarouselPositions();
+            return;
+          }
+        }
+        openProductModal(p.id, 'onetime');
+      });
+    }
 
     container.append(card);
   });
+
+  if (!isMilkShowcase && !isGridMode) {
+    requestAnimationFrame(() => updateCarouselPositions());
+  } else if (dotsContainer) {
+    dotsContainer.innerHTML = '';
+  }
 }
 
-// Neutral placeholder for carousel position updates (replaced by static two-product showcase)
+// 3D Carousel Position & Perspective Engine
 function updateCarouselPositions() {
+  if (state.viewMode === 'grid') return;
   const container = $('#productCarousel');
-  if (container) container.style.transform = 'none';
+  const wrapper = $('#carouselWrapper');
+  if (!container || !wrapper || container.classList.contains('milk-showcase-grid') || container.classList.contains('is-grid-view')) {
+    if (container) container.style.transform = 'none';
+    return;
+  }
+
+  const cards = container.querySelectorAll('.product-card');
+  if (!cards.length) return;
+
+  if (state.carouselIndex < 0) state.carouselIndex = 0;
+  if (state.carouselIndex >= cards.length) state.carouselIndex = cards.length - 1;
+
+  const currentIdx = state.carouselIndex;
+  const activeCard = cards[currentIdx];
+  if (!activeCard) return;
+
+  const wrapperWidth = wrapper.clientWidth;
+  const cardLeft = activeCard.offsetLeft;
+  const cardWidth = activeCard.offsetWidth;
+  const targetX = (wrapperWidth / 2) - (cardLeft + (cardWidth / 2));
+
+  container.style.transform = `translate3d(${Math.round(targetX)}px, 0, 0)`;
+
+  cards.forEach((card, i) => {
+    card.classList.remove('is-center', 'is-adjacent', 'is-far', 'is-edge');
+    const delta = Math.abs(i - currentIdx);
+    if (delta === 0) {
+      card.classList.add('is-center');
+      card.setAttribute('aria-current', 'true');
+    } else if (delta === 1) {
+      card.classList.add('is-adjacent');
+      card.removeAttribute('aria-current');
+    } else if (delta === 2) {
+      card.classList.add('is-far');
+      card.removeAttribute('aria-current');
+    } else {
+      card.classList.add('is-edge');
+      card.removeAttribute('aria-current');
+    }
+  });
+
+  renderCarouselDots(cards.length, currentIdx);
 }
 
-// Neutral placeholder for carousel dots (dots removed in two-product showcase)
+// Carousel Dots Navigation
 function renderCarouselDots(total, current) {
   const dotsContainer = $('#carouselDots');
-  if (dotsContainer) dotsContainer.innerHTML = '';
+  if (!dotsContainer) return;
+  if (total <= 1) {
+    dotsContainer.innerHTML = '';
+    return;
+  }
+
+  dotsContainer.innerHTML = Array.from({ length: total }).map((_, i) => `
+    <button type="button" class="carousel-dot${i === current ? ' active' : ''}" data-dot-index="${i}" aria-label="Go to product ${i + 1} of ${total}"></button>
+  `).join('');
+
+  dotsContainer.querySelectorAll('.carousel-dot').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      const idx = Number(dot.dataset.dotIndex);
+      if (!isNaN(idx)) {
+        state.carouselIndex = idx;
+        updateCarouselPositions();
+      }
+    });
+  });
 }
 
 // Product Detail Modal
@@ -3443,17 +3614,46 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // View All Button
   const handleViewAllAction = () => {
-    state.viewMode = 'grid';
-    state.selectedCategory = 'All';
-    state.dietaryFilter = 'all';
-    state.searchTerm = '';
-    if ($('#searchInput')) $('#searchInput').value = '';
-    document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
+    if (state.viewMode === 'grid') {
+      state.viewMode = 'carousel';
+      state.selectedCategory = 'Fresh Milk';
+      state.dietaryFilter = 'all';
+      state.carouselIndex = 1;
+      document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
+    } else {
+      state.viewMode = 'grid';
+      state.selectedCategory = 'All';
+      state.dietaryFilter = 'all';
+      state.searchTerm = '';
+      if ($('#searchInput')) $('#searchInput').value = '';
+      document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
+    }
     renderCategories();
     renderCatalog();
   };
   $('#viewAllBtn')?.addEventListener('click', handleViewAllAction);
   $('.view-all')?.addEventListener('click', handleViewAllAction);
+
+  // Carousel Arrow Controls
+  $('#prevBtn')?.addEventListener('click', () => {
+    const list = visibleProducts();
+    if (list.length <= 1) return;
+    state.carouselIndex = (state.carouselIndex - 1 + list.length) % list.length;
+    updateCarouselPositions();
+  });
+
+  $('#nextBtn')?.addEventListener('click', () => {
+    const list = visibleProducts();
+    if (list.length <= 1) return;
+    state.carouselIndex = (state.carouselIndex + 1) % list.length;
+    updateCarouselPositions();
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.viewMode !== 'grid') {
+      requestAnimationFrame(() => updateCarouselPositions());
+    }
+  });
 
   // Navigation category links
   document.querySelectorAll('[data-category-nav]').forEach((link) => {

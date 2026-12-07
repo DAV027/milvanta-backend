@@ -123,7 +123,7 @@ describe('active-catalog storefront contract', () => {
 
     const cards = h.elements.get('#productCarousel').children;
     assert.equal(cards.length, 3);
-    assert.match(cards[1].innerHTML, /View Details/);
+    assert.match(cards[1].innerHTML, /card-round-cart-btn/);
     assert.match(cards[1].innerHTML, /assets\/paneer-live\.jpg/);
     assert.match(cards[2].innerHTML, /Out of Stock/);
     assert.match(cards[0].innerHTML, /Daily Subscription/);
@@ -156,7 +156,7 @@ describe('active-catalog storefront contract', () => {
     assert.doesNotMatch(cards[0].innerHTML, /Capacity Full for Tomorrow|Sold Out for Tomorrow/);
     assert.match(cards[0].innerHTML, /Buy Once/);
     assert.match(cards[0].innerHTML, /Daily Subscription/);
-    assert.match(cards[1].innerHTML, /View Details/);
+    assert.match(cards[1].innerHTML, /card-round-cart-btn/);
     // Attempting Buy Once addToCart for milk when capacity API is unavailable must fail closed, while non-milk succeeds
     h.context.window.addToCart(101, 1);
     assert.equal(h.context.window.state.cart.length, 0);
