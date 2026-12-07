@@ -4014,7 +4014,7 @@ app.post('/api/v1/orders/:orderNumber/refund-request', { preHandler: app.authent
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const { orderNumber } = request.params;
   if (!orderNumber) return reply.code(400).send({ error: 'order_number_required' });
-  const { reasonCategory, reasonDetail, customerNotes, selectedItems } = request.body || {};
+  const { reasonCategory, reasonDetail, customerNotes, selectedItems, requestKey } = request.body || {};
 
   const result = await createOrderRefundRequest(pool, {
     orderNumber,
@@ -4022,13 +4022,14 @@ app.post('/api/v1/orders/:orderNumber/refund-request', { preHandler: app.authent
     reasonCategory,
     reasonDetail,
     customerNotes,
-    selectedItems
+    selectedItems,
+    requestKey
   });
 
   if (!result.success) {
     return reply.code(result.statusCode || 400).send(result);
   }
-  return reply.code(201).send(result);
+  return reply.code(result.replayed ? 200 : 201).send(result);
 });
 
 // ---------- Admin Refund Management Endpoints ----------
