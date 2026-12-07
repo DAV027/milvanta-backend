@@ -292,6 +292,55 @@ describe('Milvanta Admin Operations Portal V2 Suite', () => {
     });
   });
 
+  describe('Admin order payment evidence (read-only)', () => {
+    const details = () => app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/orders/${testOrderNumber}/details`,
+      headers: getAuthHeaders(adminToken)
+    });
+    it('does not infer capture from the paid order flag alone', async () => {
+      const res = await details();
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().payment.verificationStatus, 'review_required');
+      assert.equal(res.json().payment.capturedAmountPaise, null);
+    });
+
+    it('returns a verified linked capture, not a created payment attempt', async () => {
+      const { rows: [order] } = await pool.query(
+        'SELECT id FROM customer_orders WHERE order_number = $1', [testOrderNumber]
+      );
+      await pool.query(
+        `INSERT INTO payment_orders (razorpay_order_id, razorpay_payment_id, amount_paise, currency, status, customer_order_id, items)
+          VALUES ('order_admin_detail_capture', 'pay_admin_detail_capture', 155000, 'INR', 'captured', $1, '[]'::jsonb),
+                 ('order_admin_detail_created', NULL, 155000, 'INR', 'created', $1, '[]'::jsonb)`,
+        [order.id]
+      );
+      const res = await details();
+      assert.equal(res.statusCode, 200);
+      const { payment } = res.json();
+      assert.equal(payment.verificationStatus, 'verified_capture');
+      assert.equal(payment.paymentId, 'pay_admin_detail_capture');
+      assert.equal(payment.capturedAmountPaise, 155000);
+      assert.equal(payment.attempts.length, 2);
+      assert.match(res.headers['cache-control'], /no-store/);
+    });
+
+    it('flags ambiguous matching captures instead of selecting one silently', async () => {
+      const { rows: [order] } = await pool.query(
+        'SELECT id FROM customer_orders WHERE order_number = $1', [testOrderNumber]
+      );
+      await pool.query(
+        `INSERT INTO payment_orders (razorpay_order_id, razorpay_payment_id, amount_paise, currency, status, customer_order_id, items)
+          VALUES ('order_admin_detail_second', 'pay_admin_detail_second', 155000, 'INR', 'captured', $1, '[]'::jsonb)`,
+        [order.id]
+      );
+      const res = await details();
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().payment.verificationStatus, 'multiple_captures_review_required');
+      assert.equal(res.json().payment.paymentId, null);
+    });
+  });
+
   describe('5. Customer Accounts Management & Privacy', () => {
     it('GET /api/v1/admin/customers: returns customer list with order and subscription counts, excluding password hashes', async () => {
       const res = await app.inject({
