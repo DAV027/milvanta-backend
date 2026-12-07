@@ -501,6 +501,7 @@ describe('Milvanta — Subscription, Refunds, Calendar & Admin Suite', () => {
       let rzpRefundCalledWith = null;
       const mockRazorpay = {
         payments: {
+          fetch: async (paymentId) => ({id:paymentId,currency:'INR',status:'captured',amount:300000,amount_refunded:0}),
           refund: async (paymentId, payload) => {
             rzpRefundCalledWith = { paymentId, payload };
             return {
