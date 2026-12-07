@@ -48,6 +48,50 @@ describe('Admin Dashboard UX v2 Contracts', () => {
     assert.equal((scriptMatch[1].match(/\.innerHTML\s*=/g) || []).length, 0);
   });
 
+  it('uses authoritative milk-capacity GET route and POST methods (never GET /defaults)', () => {
+    assert.ok(adminHtml.includes("'/api/v1/admin/milk-capacity?date='"));
+    assert.equal(adminHtml.includes("apiRequest('/api/v1/admin/milk-capacity/defaults?date="), false, 'Must never GET POST-only /defaults route');
+    assert.ok(adminHtml.includes("'/api/v1/operations/deliveries/' + encodeURIComponent(orderId) + '/status'"));
+  });
+
+  it('normalizes structured delivery addresses safely without [object Object] and flags incomplete fields', () => {
+    const ctx = {
+      safeText: (val, fallback = 'Not available') => {
+        if (val === null || val === undefined) return fallback;
+        const s = String(val).trim();
+        if (!s || s === 'undefined' || s === 'null' || s === 'NaN' || s === '[object Object]') return fallback;
+        return s;
+      }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(extract('      function normalizeAddress(', '      function renderAddressSummaryCell(') + '\nglobalThis.norm = normalizeAddress;', ctx);
+
+    const full = ctx.norm({
+      recipient_name: 'Anita',
+      phone: '9000000001',
+      house: 'Flat 302',
+      building: 'Green Meadows',
+      street: 'Hafeezpet Main Rd',
+      landmark: 'Near Metro',
+      area: 'Hafeezpet',
+      city: 'Hyderabad',
+      state: 'Telangana',
+      pincode: '500049',
+      delivery_instructions: 'Leave at gate',
+      is_complete: true,
+      source: 'checkout'
+    });
+    assert.equal(full.is_complete, true);
+    assert.ok(full.summary.includes('Flat 302'));
+    assert.ok(full.summary.includes('500049'));
+    assert.equal(full.summary.includes('[object Object]'), false);
+
+    const incomplete = ctx.norm({ house: 'Plot 5', is_complete: false });
+    assert.equal(incomplete.is_complete, false);
+    assert.ok(incomplete.missingFields.includes('city'));
+    assert.ok(incomplete.missingFields.includes('pincode'));
+  });
+
   it('fixes refund pagination (Showing 0 refunds on empty, accurate range on non-empty, never NaN)', () => {
     const elements = new Map();
     const mk = () => ({ textContent: '', disabled: false });
@@ -79,16 +123,16 @@ describe('Admin Dashboard UX v2 Contracts', () => {
     assert.equal(elements.get('btnRefundsNext').disabled, true);
   });
 
-  it('separates subscription lifecycle status from expired paid-through delivery entitlement', () => {
+  it('separates subscription lifecycle status from effective_paid_through_date delivery entitlement', () => {
     const ctx = { getTodayYMD: () => '2026-12-07' };
     vm.createContext(ctx);
-    vm.runInContext(extract('      function computeSubscriptionEligibility(sub) {', '      async function loadSubscriptions(') + '\nglobalThis.calc = computeSubscriptionEligibility;', ctx);
+    vm.runInContext(extract('      function computeSubscriptionEligibility(', '      async function loadSubscriptions(') + '\nglobalThis.calc = computeSubscriptionEligibility;', ctx);
 
-    const expiredActive = ctx.calc({ status: 'active', paid_through_date: '2026-12-01' });
+    const expiredActive = ctx.calc({ status: 'active', effective_paid_through_date: '2026-12-01' });
     assert.equal(expiredActive.label, 'Expired');
     assert.equal(expiredActive.remainingText, '0');
 
-    const eligibleActive = ctx.calc({ status: 'active', paid_through_date: '2026-12-20', remaining_eligible_days: 14 });
+    const eligibleActive = ctx.calc({ status: 'active', effective_paid_through_date: '2026-12-20', remaining_eligible_days: 14 });
     assert.equal(eligibleActive.label, 'Eligible');
     assert.equal(eligibleActive.remainingText, '14');
 

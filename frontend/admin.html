@@ -261,34 +261,34 @@
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label"><span>Date Orders</span><span class="kpi-scope-tag" id="kpiScopeOrders">Today</span></div>
+            <div class="kpi-label"><span>Total Orders</span><span class="kpi-scope-tag">All-Time</span></div>
             <div class="kpi-value tabular-nums" id="kpiTodayOrders">0</div>
-            <div class="kpi-meta" id="kpiAllTimeOrdersMeta">All-time orders: 0</div>
+            <div class="kpi-meta" id="kpiAllTimeOrdersMeta">Active: 0 · Delivered: 0</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Scheduled Deliveries</span><span class="kpi-scope-tag" id="kpiScopeDeliveries">Today</span></div>
+            <div class="kpi-label"><span>Deliveries</span><span class="kpi-scope-tag" id="kpiScopeDeliveries">Today</span></div>
             <div class="kpi-value tabular-nums" id="kpiTodayDeliveries">0</div>
-            <div class="kpi-meta" id="kpiDeliveriesMeta">Morning dispatch</div>
+            <div class="kpi-meta" id="kpiDeliveriesMeta">Pending dispatch: 0</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Eligible Subscriptions</span><span class="kpi-scope-tag">Paid</span></div>
+            <div class="kpi-label"><span>Active Plans</span><span class="kpi-scope-tag">Lifecycle</span></div>
             <div class="kpi-value tabular-nums" id="kpiEligibleSubs">0</div>
-            <div class="kpi-meta" id="kpiAllSubsMeta">Total active: 0</div>
+            <div class="kpi-meta" id="kpiAllSubsMeta">Eligibility checked per plan</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Orders Requiring Action</span><span class="kpi-scope-tag">Queue</span></div>
+            <div class="kpi-label"><span>Pending Dispatch</span><span class="kpi-scope-tag" id="kpiScopeOrders">Queue</span></div>
             <div class="kpi-value tabular-nums" id="kpiActionOrders">0</div>
-            <div class="kpi-meta">Paid / awaiting fulfillment</div>
+            <div class="kpi-meta" id="kpiDispatchMeta">Scheduled &amp; packed drops</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Pending Refunds</span><span class="kpi-scope-tag">Review</span></div>
             <div class="kpi-value tabular-nums" id="kpiPendingRefunds">0</div>
-            <div class="kpi-meta">Awaiting approval</div>
+            <div class="kpi-meta" id="kpiPendingRefundsAmtMeta">Awaiting approval</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Collected Revenue</span><span class="kpi-scope-tag" id="kpiScopeRevenue">Today</span></div>
+            <div class="kpi-label"><span>Net Collected Revenue</span><span class="kpi-scope-tag" id="kpiScopeRevenue">All-Time</span></div>
             <div class="kpi-value tabular-nums" id="kpiTodayRevenue">Not available</div>
-            <div class="kpi-meta" id="kpiAllRevenueMeta">All-time collected: ₹0</div>
+            <div class="kpi-meta" id="kpiAllRevenueMeta">Storefront + collected subs</div>
           </div>
         </div>
 
@@ -405,13 +405,14 @@
               <thead>
                 <tr>
                   <th style="width:32px;"><input type="checkbox" id="deliverySelectAll" aria-label="Select all visible deliveries" /></th>
+                  <th>Drop / Sub #</th>
                   <th>Customer</th>
-                  <th>Address</th>
-                  <th>Milk &amp; Pack</th>
+                  <th>Delivery Address</th>
+                  <th>Product &amp; Pack</th>
                   <th>Qty</th>
                   <th>Slot</th>
                   <th>Status</th>
-                  <th>Primary Action</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="deliveriesTableBody"></tbody>
@@ -466,7 +467,8 @@
                   <th>Order #</th>
                   <th>Customer</th>
                   <th>Date (IST)</th>
-                  <th>Items</th>
+                  <th>Products &amp; Qty</th>
+                  <th>Delivery Address</th>
                   <th>Total</th>
                   <th>Payment</th>
                   <th>Fulfillment</th>
@@ -525,9 +527,10 @@
                   <th>Customer</th>
                   <th>Milk &amp; Pack</th>
                   <th>Schedule</th>
-                  <th>Daily Price</th>
+                  <th>Daily Rate</th>
                   <th>Paid Through</th>
                   <th>Remaining</th>
+                  <th>Address</th>
                   <th>Delivery Eligibility</th>
                   <th>Actions</th>
                 </tr>
@@ -985,8 +988,171 @@
       function safeText(val, fallback = 'Not available') {
         if (val === null || val === undefined) return fallback;
         const s = String(val).trim();
-        if (!s || s === 'undefined' || s === 'null' || s === 'NaN') return fallback;
+        if (!s || s === 'undefined' || s === 'null' || s === 'NaN' || s === '[object Object]') return fallback;
         return s;
+      }
+
+      // Reusable Structured Address Normalizer & Renderer (Never renders [object Object])
+      function normalizeAddress(raw, fallbackPhone = '', fallbackName = '') {
+        let obj = raw;
+        if (typeof raw === 'string') {
+          const trimmed = raw.trim();
+          if (trimmed.startsWith('{')) {
+            try { obj = JSON.parse(trimmed); } catch (e) { obj = null; }
+          } else if (trimmed) {
+            return {
+              recipient_name: safeText(fallbackName, ''),
+              phone: safeText(fallbackPhone, ''),
+              house: '', building: '', street: trimmed, landmark: '', area: '', city: '', state: '', pincode: '',
+              delivery_instructions: '',
+              is_complete: true,
+              source: 'text',
+              summary: trimmed,
+              missingFields: []
+            };
+          }
+        }
+        if (!obj || typeof obj !== 'object') {
+          return {
+            recipient_name: safeText(fallbackName, ''),
+            phone: safeText(fallbackPhone, ''),
+            house: '', building: '', street: '', landmark: '', area: '', city: '', state: '', pincode: '',
+            delivery_instructions: '',
+            is_complete: false,
+            source: 'missing',
+            summary: 'Missing Address Details',
+            missingFields: ['street', 'city', 'pincode']
+          };
+        }
+        const house = safeText(obj.house ?? obj.flat ?? obj.flat_no ?? obj.door_no, '');
+        const building = safeText(obj.building ?? obj.apartment ?? obj.society, '');
+        const street = safeText(obj.street ?? obj.address_line1 ?? obj.addressLine1 ?? obj.road, '');
+        const landmark = safeText(obj.landmark, '');
+        const area = safeText(obj.area ?? obj.locality ?? obj.sub_locality, '');
+        const city = safeText(obj.city, '');
+        const state = safeText(obj.state, '');
+        const pincode = safeText(obj.pincode ?? obj.postal_code ?? obj.zip, '');
+        const recipient_name = safeText(obj.recipient_name ?? obj.recipientName ?? obj.name ?? fallbackName, '');
+        const phone = safeText(obj.phone ?? obj.mobile ?? fallbackPhone, '');
+        const delivery_instructions = safeText(obj.delivery_instructions ?? obj.instructions ?? obj.deliveryInstructions, '');
+        const source = safeText(obj.source, '');
+
+        const missingFields = [];
+        if (!street && !house && !building) missingFields.push('street / house');
+        if (!city) missingFields.push('city');
+        if (!pincode) missingFields.push('pincode');
+
+        const explicitlyIncomplete = obj.is_complete === false;
+        const is_complete = !explicitlyIncomplete && missingFields.length === 0;
+        const parts = [house, building, street, area, landmark, city, state, pincode].filter(Boolean);
+        const summary = parts.length ? parts.join(', ') : 'Missing Address Details';
+
+        return {
+          recipient_name, phone, house, building, street, landmark, area, city, state, pincode,
+          delivery_instructions, is_complete, source, summary, missingFields
+        };
+      }
+
+      function renderAddressSummaryCell(rawAddr, fallbackPhone, fallbackName, onFullClick) {
+        const a = normalizeAddress(rawAddr, fallbackPhone, fallbackName);
+        const wrap = el('div', {});
+        if (!a.is_complete) {
+          wrap.appendChild(el('span', { className: 'status-badge badge-warning', style: { marginBottom: '3px' }, textContent: 'Missing Address Details' }));
+        }
+        const addrDiv = el('div', { className: 'address-compact', textContent: a.summary });
+        wrap.appendChild(addrDiv);
+        const actions = el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } });
+        const toggleBtn = el('button', {
+          type: 'button',
+          className: 'btn-link-inline',
+          textContent: 'View Full Address',
+          addEventListener: ['click', (e) => {
+            e.stopPropagation();
+            if (typeof onFullClick === 'function') {
+              onFullClick();
+            } else {
+              const exp = addrDiv.classList.toggle('is-expanded');
+              toggleBtn.textContent = exp ? 'Hide Full Address' : 'View Full Address';
+            }
+          }]
+        });
+        actions.appendChild(toggleBtn);
+        wrap.appendChild(actions);
+        return wrap;
+      }
+
+      function renderAddressDetailSection(rawAddr, fallbackPhone, fallbackName, title = 'Delivery Address') {
+        const a = normalizeAddress(rawAddr, fallbackPhone, fallbackName);
+        const mapsQuery = [a.house, a.building, a.street, a.area, a.city, a.state, a.pincode].filter(Boolean).join(', ');
+        const actionBtns = [];
+        if (mapsQuery) {
+          actionBtns.push(el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            textContent: 'Copy Address',
+            addEventListener: ['click', async () => {
+              try {
+                await navigator.clipboard.writeText(a.summary);
+                showToast('Address copied to clipboard', 'success');
+              } catch (err) {
+                showToast('Copy failed', 'warning');
+              }
+            }]
+          }));
+          actionBtns.push(el('a', {
+            href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(mapsQuery),
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            className: 'btn btn-secondary btn-sm',
+            style: { textDecoration: 'none' },
+            textContent: 'Open in Google Maps'
+          }));
+        }
+        if (a.phone) {
+          actionBtns.push(el('a', {
+            href: 'tel:' + a.phone.replace(/\s+/g, ''),
+            className: 'btn btn-secondary btn-sm',
+            style: { textDecoration: 'none' },
+            textContent: 'Call Customer'
+          }));
+        }
+
+        const missingBanner = !a.is_complete
+          ? el('div', { className: 'status-banner is-warning', style: { marginBottom: '10px' }, textContent: 'Missing Address Details: ' + (a.missingFields.length ? a.missingFields.join(', ') : 'incomplete record') })
+          : null;
+
+        return el('div', { className: 'drawer-section' }, [
+          el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' } }, [
+            el('h4', { className: 'drawer-section-title', style: { margin: 0 }, textContent: title }),
+            el('span', { className: 'status-badge ' + (a.is_complete ? 'badge-success' : 'badge-warning'), textContent: a.is_complete ? 'Complete' : 'Incomplete' })
+          ]),
+          missingBanner,
+          el('div', { className: 'kv-grid' }, [
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Recipient' }), el('div', { className: 'kv-val', textContent: a.recipient_name || 'Not recorded' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Phone' }), el('div', { className: 'kv-val', textContent: a.phone || 'Not recorded' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'House / Flat' }), el('div', { className: 'kv-val', textContent: a.house || 'Not recorded' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Building / Society' }), el('div', { className: 'kv-val', textContent: a.building || 'Not recorded' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Street / Road' }), el('div', { className: 'kv-val', textContent: a.street || 'Missing' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'Area / Landmark' }), el('div', { className: 'kv-val', textContent: [a.area, a.landmark].filter(Boolean).join(' · ') || 'Not recorded' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'City & State' }), el('div', { className: 'kv-val', textContent: [a.city, a.state].filter(Boolean).join(', ') || 'Missing' })]),
+            el('div', {}, [el('div', { className: 'kv-label', textContent: 'PIN Code' }), el('div', { className: 'kv-val', textContent: a.pincode || 'Missing' })])
+          ]),
+          a.delivery_instructions ? el('div', { style: { marginTop: '8px', fontSize: '0.8rem', color: 'var(--admin-primary)' }, textContent: 'Delivery Instructions: ' + a.delivery_instructions }) : null,
+          a.source ? el('div', { className: 'sub-cell', style: { marginTop: '4px' }, textContent: 'Address Source: ' + a.source }) : null,
+          actionBtns.length ? el('div', { className: 'address-actions-row' }, actionBtns) : null
+        ].filter(Boolean));
+      }
+
+      function formatItemsSummary(items, fallbackCount) {
+        if (Array.isArray(items) && items.length) {
+          return items.map((it) => {
+            const qty = it.quantity ?? 1;
+            const name = safeText(it.name || it.productName || it.product_name, 'Item');
+            const unit = safeText(it.unit || it.size || it.variant, '');
+            return qty + 'x ' + name + (unit ? ' (' + unit + ')' : '');
+          }).join(', ');
+        }
+        return fallbackCount ? fallbackCount + ' item(s)' : 'No items recorded';
       }
 
       function humanizeStatus(raw) {
@@ -1094,6 +1260,7 @@
         activeController: null,
         lastSuccessTime: '',
         failureCount: 0,
+        partialFailure: false,
         pollMs: 10000,
 
         updateUI() {
@@ -1108,6 +1275,9 @@
           } else if (this.failureCount > 0) {
             wrap.classList?.add('is-reconnecting');
             label.textContent = 'Reconnecting...';
+          } else if (this.partialFailure) {
+            wrap.classList?.add('is-stale');
+            label.textContent = 'Partial sync issue';
           } else {
             wrap.classList?.add('is-connected');
             label.textContent = 'Connected';
@@ -1372,6 +1542,7 @@
         for (const n of (Array.isArray(contentNodes) ? contentNodes : [contentNodes])) {
           if (n) body.appendChild(n);
         }
+        body.scrollTop = 0;
         document.getElementById('drawerBackdrop').classList.remove('hidden');
         document.getElementById('detailDrawer').classList.remove('hidden');
       }
@@ -1402,13 +1573,13 @@
             apiRequest('/api/v1/admin/stats?date=' + encodeURIComponent(getTodayYMD()), { signal }),
             apiRequest('/api/v1/admin/refunds?status=pending&limit=1&offset=0', { signal }).catch(() => null)
           ]);
-          const delCount = Number(stats.pendingDeliveries ?? stats.todayDeliveries ?? 0);
-          const ordAction = Number(stats.ordersRequiringAction ?? stats.pendingOrders ?? stats.todayOrders ?? 0);
-          const eligibleSubs = Number(stats.eligibleSubscriptions ?? stats.activeSubscriptions ?? 0);
-          const pendingRef = refundsRes ? Number(refundsRes.total ?? (refundsRes.requests || []).length ?? 0) : Number(stats.pendingRefunds ?? 0);
+          const delCount = Number(stats.pendingDispatch ?? stats.totalDeliveriesForDate ?? 0);
+          const ordAction = Number(stats.activeOrders ?? 0);
+          const activeSubs = Number(stats.activeSubscriptions ?? 0);
+          const pendingRef = refundsRes ? Number(refundsRes.total ?? (refundsRes.requests || []).length ?? 0) : Number(stats.pendingRefundsCount ?? 0);
           document.getElementById('navCountDeliveries').textContent = String(delCount);
           document.getElementById('navCountOrders').textContent = String(ordAction);
-          document.getElementById('navCountSubs').textContent = String(eligibleSubs);
+          document.getElementById('navCountSubs').textContent = String(activeSubs);
           document.getElementById('navCountRefunds').textContent = String(pendingRef);
         } catch (err) {
           // Keep previous counts on transient failure
@@ -1432,43 +1603,47 @@
             statusBanner.classList?.add('hidden');
           }
 
-          const scopeOrders = document.getElementById('kpiScopeOrders');
           const scopeDel = document.getElementById('kpiScopeDeliveries');
-          const scopeRev = document.getElementById('kpiScopeRevenue');
-          if (scopeOrders) scopeOrders.textContent = dateTag;
           if (scopeDel) scopeDel.textContent = dateTag;
-          if (scopeRev) scopeRev.textContent = dateTag;
 
           const ovMilkLabel = document.getElementById('ovMilkDateLabel');
           if (ovMilkLabel) ovMilkLabel.textContent = dateTag;
           const ovSub = document.getElementById('overviewDateSubtitle');
           if (ovSub) ovSub.textContent = 'Operations summary for ' + dateTag + ' (' + formatISTDate(reqDate) + ', Asia/Kolkata)';
 
-          document.getElementById('kpiTodayOrders').textContent = String(stats.todayOrders ?? stats.dateOrders ?? 0);
-          document.getElementById('kpiAllTimeOrdersMeta').textContent = 'All-time orders: ' + String(stats.totalOrders ?? stats.allTimeOrders ?? stats.todayOrders ?? 0);
-          document.getElementById('kpiTodayDeliveries').textContent = String(stats.pendingDeliveries ?? stats.todayDeliveries ?? 0);
-          document.getElementById('kpiEligibleSubs').textContent = String(stats.eligibleSubscriptions ?? stats.activeSubscriptions ?? 0);
-          document.getElementById('kpiAllSubsMeta').textContent = 'Total active plans: ' + String(stats.activeSubscriptions ?? 0);
-          document.getElementById('kpiActionOrders').textContent = String(stats.ordersRequiringAction ?? stats.pendingOrders ?? 0);
-          document.getElementById('kpiPendingRefunds').textContent = String(stats.pendingRefunds ?? 0);
+          // Known backend /api/v1/admin/stats fields (never invent unsupported fields)
+          document.getElementById('kpiTodayOrders').textContent = stats.totalOrders != null ? String(stats.totalOrders) : 'Unavailable';
+          document.getElementById('kpiAllTimeOrdersMeta').textContent = 'Active: ' + String(stats.activeOrders ?? '—') + ' · Delivered: ' + String(stats.deliveredOrders ?? '—');
+          document.getElementById('kpiTodayDeliveries').textContent = stats.totalDeliveriesForDate != null ? String(stats.totalDeliveriesForDate) : 'Unavailable';
+          document.getElementById('kpiDeliveriesMeta').textContent = 'Completed: ' + String(stats.deliveriesCompleted ?? 0) + ' · Failed: ' + String(stats.failedDeliveries ?? 0);
+          document.getElementById('kpiEligibleSubs').textContent = stats.activeSubscriptions != null ? String(stats.activeSubscriptions) : 'Unavailable';
+          document.getElementById('kpiAllSubsMeta').textContent = 'Paused: ' + String(stats.pausedSubscriptions ?? 0) + ' · Pending: ' + String(stats.pendingSubscriptions ?? 0) + ' (Eligibility in Subscriptions)';
+          document.getElementById('kpiActionOrders').textContent = stats.pendingDispatch != null ? String(stats.pendingDispatch) : 'Unavailable';
+          document.getElementById('kpiDispatchMeta').textContent = 'Scheduled: ' + String(stats.scheduledDeliveries ?? 0) + ' · Packed: ' + String(stats.packedDeliveries ?? 0);
+          document.getElementById('kpiPendingRefunds').textContent = stats.pendingRefundsCount != null ? String(stats.pendingRefundsCount) : 'Unavailable';
+          const refAmt = formatCurrencyPaise(stats.pendingRefundsAmountPaise);
+          document.getElementById('kpiPendingRefundsAmtMeta').textContent = refAmt ? 'Requested total: ' + refAmt : 'Awaiting approval';
 
-          const dateRev = formatCurrencyPaise(stats.todayRevenuePaise ?? stats.dateRevenuePaise);
-          document.getElementById('kpiTodayRevenue').textContent = dateRev || 'Not available';
-          const allRev = formatCurrencyPaise(stats.totalRevenuePaise ?? stats.collectedRevenuePaise);
-          document.getElementById('kpiAllRevenueMeta').textContent = 'All-time collected: ' + (allRev || 'Not available');
+          const netRev = formatCurrencyPaise(stats.netCollectedRevenuePaise ?? stats.totalRevenuePaise);
+          document.getElementById('kpiTodayRevenue').textContent = netRev || 'Unavailable';
+          const sfRev = formatCurrencyPaise(stats.orderRevenuePaise);
+          const subRev = formatCurrencyPaise(stats.collectedSubscriptionRevenuePaise);
+          document.getElementById('kpiAllRevenueMeta').textContent = 'Orders: ' + (sfRev || '₹0') + ' · Collected Subs: ' + (subRev || '₹0');
 
-          // Load Milk Capacity for selected date
-          const capData = await apiRequest('/api/v1/admin/milk-capacity/defaults?date=' + encodeURIComponent(reqDate), { signal }).catch(() => null);
-          renderOverviewMilkCards(capData, stats);
+          // Fetch authoritative milk capacity and recent orders independently
+          const [capResult, ordersResult] = await Promise.allSettled([
+            apiRequest('/api/v1/admin/milk-capacity?date=' + encodeURIComponent(reqDate), { signal }),
+            apiRequest('/api/v1/admin/orders?limit=5&offset=0', { signal })
+          ]);
+          const capData = capResult.status === 'fulfilled' ? capResult.value : null;
+          const recentOrders = ordersResult.status === 'fulfilled' && Array.isArray(ordersResult.value?.orders) ? ordersResult.value.orders : null;
 
-          // Needs Attention
+          refreshManager.partialFailure = !capData || !recentOrders;
+
+          renderOverviewMilkCards(capData);
           renderOverviewAttention(stats, capData);
-
-          // Delivery Progress
           renderOverviewDeliveryProgress(stats);
-
-          // Recent Orders
-          renderOverviewRecentOrders(stats.recentOrders || []);
+          renderOverviewRecentOrders(recentOrders, ordersResult.status === 'rejected');
 
           return true;
         } catch (err) {
@@ -1482,89 +1657,87 @@
         }
       }
 
-      function renderOverviewMilkCards(capData, stats) {
+      function renderOverviewMilkCards(capRes) {
         const grid = document.getElementById('overviewMilkGrid');
         if (!grid) return;
         empty(grid);
 
-        const cow = (capData && capData.cow) || {};
-        const buffalo = (capData && capData.buffalo) || {};
-        const rows = [
-          {
-            title: 'Cow Milk',
-            limit: Number(cow.dailyLimitLitres ?? cow.availableLitres ?? 100),
-            booked: Number(cow.bookedLitres ?? ((Number(cow.paidOneTimeLitres || 0) + Number(cow.activeSubscriptionLitres || 0) + Number(cow.activeReservationLitres || 0)) || stats?.milkDemand?.cowLitres || 0)),
-            remaining: Number(cow.remainingLitres ?? Math.max(0, 100 - Number(cow.bookedLitres || 0))),
-            util: Number(cow.utilizationPercent ?? 0)
-          },
-          {
-            title: 'Buffalo Milk',
-            limit: Number(buffalo.dailyLimitLitres ?? buffalo.availableLitres ?? 25),
-            booked: Number(buffalo.bookedLitres ?? ((Number(buffalo.paidOneTimeLitres || 0) + Number(buffalo.activeSubscriptionLitres || 0) + Number(buffalo.activeReservationLitres || 0)) || stats?.milkDemand?.buffaloLitres || 0)),
-            remaining: Number(buffalo.remainingLitres ?? Math.max(0, 25 - Number(buffalo.bookedLitres || 0))),
-            util: Number(buffalo.utilizationPercent ?? 0)
-          }
+        const cap = capRes && (capRes.capacity || capRes);
+        if (!cap || (!cap.cow && !cap.buffalo)) {
+          grid.appendChild(el('div', { className: 'status-banner is-error', style: { gridColumn: '1 / -1', marginBottom: 0 }, textContent: 'Milk capacity unavailable. Unable to load live capacity from backend.' }));
+          return;
+        }
+
+        const items = [
+          { title: 'Cow Milk', data: cap.cow || null },
+          { title: 'Buffalo Milk', data: cap.buffalo || null }
         ];
 
-        for (const item of rows) {
-          const pct = Math.min(100, Math.max(0, Math.round(item.limit > 0 ? (item.booked / item.limit) * 100 : item.util)));
+        for (const item of items) {
+          if (!item.data) {
+            grid.appendChild(el('div', { className: 'milk-cap-card' }, [
+              el('h4', { className: 'milk-cap-title', textContent: item.title }),
+              el('div', { className: 'sub-cell', textContent: 'Capacity data unavailable' })
+            ]));
+            continue;
+          }
+          const d = item.data;
+          const limit = Number(d.dailyLimitLitres ?? d.effectiveLitres ?? d.defaultLitres);
+          const oneTime = Number(d.paidOneTimeLitres ?? 0);
+          const subLitres = Number(d.activeSubscriptionLitres ?? 0);
+          const holds = Number(d.activeReservationLitres ?? 0);
+          const booked = Number(d.bookedLitres ?? (oneTime + subLitres + holds));
+          const remaining = d.remainingLitres != null ? Number(d.remainingLitres) : (Number.isFinite(limit) ? Math.max(0, limit - booked) : null);
+          const pct = d.utilizationPercent != null ? Math.min(100, Math.max(0, Math.round(Number(d.utilizationPercent)))) : (Number.isFinite(limit) && limit > 0 ? Math.min(100, Math.round((booked / limit) * 100)) : 0);
           const barClass = pct >= 90 ? 'progress-fill is-error' : (pct >= 75 ? 'progress-fill is-warning' : 'progress-fill');
+
           grid.appendChild(el('div', { className: 'milk-cap-card' }, [
             el('div', { className: 'milk-cap-header' }, [
               el('h4', { className: 'milk-cap-title', textContent: item.title }),
-              el('span', { className: 'status-badge ' + (item.remaining <= 5 ? 'badge-warning' : 'badge-success'), textContent: item.remaining + 'L remaining' })
+              el('span', { className: 'status-badge ' + (remaining !== null && remaining <= 5 ? 'badge-warning' : 'badge-success'), textContent: remaining !== null ? remaining + 'L remaining' : 'Unavailable' })
             ]),
             el('div', { className: 'progress-track' }, [el('div', { className: barClass, style: { width: pct + '%' } })]),
             el('div', { className: 'milk-metrics-grid' }, [
-              el('div', { className: 'milk-metric-box' }, [el('div', { className: 'milk-metric-label', textContent: 'Capacity' }), el('div', { className: 'milk-metric-val', textContent: item.limit + 'L' })]),
-              el('div', { className: 'milk-metric-box' }, [el('div', { className: 'milk-metric-label', textContent: 'Booked' }), el('div', { className: 'milk-metric-val', textContent: item.booked + 'L' })]),
+              el('div', { className: 'milk-metric-box' }, [el('div', { className: 'milk-metric-label', textContent: 'Effective' }), el('div', { className: 'milk-metric-val', textContent: Number.isFinite(limit) ? limit + 'L' : 'Unavailable' })]),
+              el('div', { className: 'milk-metric-box' }, [el('div', { className: 'milk-metric-label', textContent: 'Committed' }), el('div', { className: 'milk-metric-val', textContent: booked + 'L' })]),
               el('div', { className: 'milk-metric-box' }, [el('div', { className: 'milk-metric-label', textContent: 'Utilization' }), el('div', { className: 'milk-metric-val', textContent: pct + '%' })])
             ])
           ]));
         }
       }
 
-      function renderOverviewAttention(stats, capData) {
+      function renderOverviewAttention(stats, capRes) {
         const list = document.getElementById('overviewAttentionList');
         const badge = document.getElementById('attentionCountBadge');
         if (!list) return;
         empty(list);
 
         const alerts = [];
-        const awaitingFulfillment = Number(stats.ordersRequiringAction ?? stats.awaitingFulfillment ?? 0);
-        if (awaitingFulfillment > 0) {
-          alerts.push({ sev: 'is-info', title: awaitingFulfillment + ' Paid Orders Awaiting Fulfillment', sub: 'Confirm or pack orders for dispatch', target: 'orders', action: () => { orderState.tab = 'needs_attention'; switchTab('orders'); } });
+        if (Array.isArray(stats.alerts)) {
+          for (const al of stats.alerts) {
+            const sev = al.type === 'danger' ? 'is-error' : (al.type === 'warning' ? 'is-warning' : 'is-info');
+            const targetFn = al.code === 'FAILED_DELIVERIES' || al.code === 'MISSING_DELIVERY_GENERATION'
+              ? () => switchTab('deliveries')
+              : (al.code === 'PENDING_REFUNDS' ? () => { refundState.status = 'pending'; switchTab('refunds'); } : () => switchTab('orders'));
+            alerts.push({ sev, title: safeText(al.code, 'Alert').replace(/_/g, ' '), sub: safeText(al.message, ''), action: targetFn });
+          }
         }
-        const paymentReview = Number(stats.paymentReviewCount ?? 0);
-        if (paymentReview > 0) {
-          alerts.push({ sev: 'is-warning', title: paymentReview + ' Payment Review Cases', sub: 'Verify payment before dispatch', target: 'orders', action: () => { orderState.payment = 'payment_review'; switchTab('orders'); } });
+        if (Number(stats.pendingDispatch || 0) > 0 && !alerts.some((a) => a.title.includes('DISPATCH'))) {
+          alerts.push({ sev: 'is-info', title: stats.pendingDispatch + ' Deliveries Pending Dispatch', sub: 'Pack and assign morning deliveries', action: () => switchTab('deliveries') });
         }
-        const failedDel = Number(stats.failedDeliveries ?? 0);
-        if (failedDel > 0) {
-          alerts.push({ sev: 'is-error', title: failedDel + ' Failed Deliveries', sub: 'Review delivery exceptions', target: 'deliveries', action: () => { deliveryState.status = 'failed'; switchTab('deliveries'); } });
-        }
-        const missingAddr = Number(stats.missingAddressCount ?? 0);
-        if (missingAddr > 0) {
-          alerts.push({ sev: 'is-warning', title: missingAddr + ' Missing Delivery Addresses', sub: 'Contact customers before dispatch', target: 'deliveries', action: () => switchTab('deliveries') });
-        }
-        const expiringSubs = Number(stats.expiringSubscriptions ?? 0);
-        if (expiringSubs > 0) {
-          alerts.push({ sev: 'is-warning', title: expiringSubs + ' Subscriptions Expiring Soon', sub: 'Paid-through date approaching', target: 'subscriptions', action: () => { subState.filter = 'expiring'; switchTab('subscriptions'); } });
-        }
-        const pendingRefunds = Number(stats.pendingRefunds ?? 0);
-        if (pendingRefunds > 0) {
-          alerts.push({ sev: 'is-error', title: pendingRefunds + ' Pending Refund Requests', sub: 'Requires explicit approval or rejection', target: 'refunds', action: () => { refundState.status = 'pending'; switchTab('refunds'); } });
-        }
-        const cowRem = capData && capData.cow ? Number(capData.cow.remainingLitres ?? 100) : null;
-        const bufRem = capData && capData.buffalo ? Number(capData.buffalo.remainingLitres ?? 25) : null;
-        if ((cowRem !== null && cowRem <= 10) || (bufRem !== null && bufRem <= 5)) {
-          alerts.push({ sev: 'is-warning', title: 'Low Milk Availability', sub: 'Remaining capacity is running low for selected date', target: 'demand', action: () => switchTab('demand') });
+        const cap = capRes && (capRes.capacity || capRes);
+        if (cap) {
+          const cowRem = cap.cow && cap.cow.remainingLitres != null ? Number(cap.cow.remainingLitres) : null;
+          const bufRem = cap.buffalo && cap.buffalo.remainingLitres != null ? Number(cap.buffalo.remainingLitres) : null;
+          if ((cowRem !== null && cowRem <= 10) || (bufRem !== null && bufRem <= 5)) {
+            alerts.push({ sev: 'is-warning', title: 'Low Milk Availability', sub: 'Remaining fresh milk capacity is running low', action: () => switchTab('demand') });
+          }
         }
 
         if (badge) badge.textContent = alerts.length ? alerts.length + ' items' : 'All clear';
 
         if (!alerts.length) {
-          list.appendChild(el('div', { className: 'empty-state', style: { padding: '18px' }, textContent: 'No urgent operational alerts right now.' }));
+          list.appendChild(el('div', { className: 'attention-clear-strip', textContent: 'All clear — no urgent operational alerts right now.' }));
           return;
         }
         for (const a of alerts) {
@@ -1582,13 +1755,13 @@
         const container = document.getElementById('overviewDeliveryProgress');
         if (!container) return;
         empty(container);
-        const prog = stats.deliveryProgress || {};
+        const d = stats.deliveriesForDate || {};
         const items = [
-          { label: 'Scheduled', val: prog.scheduled ?? stats.scheduledDeliveries ?? 0 },
-          { label: 'Packed', val: prog.packed ?? stats.packedDeliveries ?? 0 },
-          { label: 'Out for Delivery', val: prog.out_for_delivery ?? stats.outForDeliveryCount ?? 0 },
-          { label: 'Delivered', val: prog.delivered ?? stats.deliveredCount ?? 0 },
-          { label: 'Failed', val: prog.failed ?? stats.failedDeliveries ?? 0 }
+          { label: 'Scheduled', val: d.scheduled ?? stats.scheduledDeliveries ?? 0 },
+          { label: 'Packed', val: d.packed ?? stats.packedDeliveries ?? 0 },
+          { label: 'Out for Delivery', val: d.outForDelivery ?? stats.outForDeliveryDeliveries ?? 0 },
+          { label: 'Delivered', val: d.delivered ?? stats.deliveriesCompleted ?? 0 },
+          { label: 'Failed', val: d.failed ?? stats.failedDeliveries ?? 0 }
         ];
         for (const it of items) {
           container.appendChild(el('div', { className: 'milk-metric-box' }, [
@@ -1598,27 +1771,34 @@
         }
       }
 
-      function renderOverviewRecentOrders(orders) {
+      function renderOverviewRecentOrders(orders, failedLoad = false) {
         const tbody = document.getElementById('overviewRecentOrdersBody');
         if (!tbody) return;
         empty(tbody);
-        if (!orders.length) {
-          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 6, className: 'empty-state', textContent: 'No recent orders found.' })]));
+        if (failedLoad || !orders) {
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 6, className: 'empty-state text-danger', textContent: 'Failed to load recent orders.' })]));
           return;
         }
-        for (const o of orders.slice(0, 8)) {
+        if (!orders.length) {
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 6, className: 'empty-state', textContent: 'No orders found.' })]));
+          return;
+        }
+        for (const o of orders.slice(0, 5)) {
           const orderNum = safeText(o.order_number || o.orderNumber);
           const customer = safeText(o.customer_name || o.customerName, 'Guest Customer');
-          const summary = safeText(o.items_summary || o.productSummary, (o.item_count ? o.item_count + ' item(s)' : 'Order items'));
-          const total = formatCurrencyPaise(o.total_amount_paise ?? o.totalAmountPaise) || 'Not recorded';
+          const summary = formatItemsSummary(o.items, o.item_count);
+          const total = formatCurrencyPaise(o.total_paise ?? o.total_amount_paise) || 'Not recorded';
           const status = o.order_status || o.status || 'confirmed';
-          tbody.appendChild(el('tr', {}, [
+          tbody.appendChild(el('tr', { className: 'is-clickable', addEventListener: ['click', () => openOrderDrawer(orderNum, false)] }, [
             el('td', { className: 'tabular-nums', style: { fontWeight: '600' }, textContent: orderNum }),
-            el('td', { textContent: customer }),
+            el('td', {}, [
+              el('div', { textContent: customer }),
+              o.customer_phone ? el('div', { className: 'sub-cell', textContent: o.customer_phone }) : null
+            ]),
             el('td', { textContent: summary }),
             el('td', { className: 'tabular-nums', textContent: total }),
             el('td', {}, [el('span', { className: 'status-badge ' + badgeClassForStatus(status), textContent: humanizeStatus(status) })]),
-            el('td', {}, [el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent: 'View details', addEventListener: ['click', () => openOrderDrawer(orderNum)] })])
+            el('td', {}, [el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent: 'View Details', addEventListener: ['click', (e) => { e.stopPropagation(); openOrderDrawer(orderNum, false); }] })])
           ]));
         }
       }
@@ -1642,40 +1822,50 @@
           }
           const rows = Array.isArray(data.deliveries) ? data.deliveries : (Array.isArray(data.rows) ? data.rows : []);
           const counts = data.counts || {};
-          document.getElementById('delTabAll').textContent = String(counts.all ?? rows.length);
-          document.getElementById('delTabScheduled').textContent = String(counts.scheduled ?? rows.filter((r) => (r.delivery_status || r.status) === 'scheduled').length);
-          document.getElementById('delTabPacked').textContent = String(counts.packed ?? rows.filter((r) => (r.delivery_status || r.status) === 'packed').length);
-          document.getElementById('delTabOut').textContent = String(counts.out_for_delivery ?? rows.filter((r) => (r.delivery_status || r.status) === 'out_for_delivery').length);
-          document.getElementById('delTabDelivered').textContent = String(counts.delivered ?? rows.filter((r) => (r.delivery_status || r.status) === 'delivered').length);
-          document.getElementById('delTabFailed').textContent = String(counts.failed ?? rows.filter((r) => ['failed', 'exception'].includes((r.delivery_status || r.status || '').toLowerCase())).length);
+          document.getElementById('delTabAll').textContent = String(counts.all ?? data.total ?? rows.length);
+          document.getElementById('delTabScheduled').textContent = String(counts.scheduled ?? rows.filter((r) => (r.status || r.delivery_status) === 'scheduled').length);
+          document.getElementById('delTabPacked').textContent = String(counts.packed ?? rows.filter((r) => (r.status || r.delivery_status) === 'packed').length);
+          document.getElementById('delTabOut').textContent = String(counts.out_for_delivery ?? rows.filter((r) => (r.status || r.delivery_status) === 'out_for_delivery').length);
+          document.getElementById('delTabDelivered').textContent = String(counts.delivered ?? rows.filter((r) => (r.status || r.delivery_status) === 'delivered').length);
+          document.getElementById('delTabFailed').textContent = String(counts.failed ?? rows.filter((r) => ['failed', 'exception'].includes((r.status || r.delivery_status || '').toLowerCase())).length);
+
+          let missingAddrCount = 0;
+          rows.forEach((d) => {
+            const addr = normalizeAddress(d.delivery_address || d.address, d.customer_phone || d.phone, d.customer_name || d.customerName);
+            if (!addr.is_complete) missingAddrCount += 1;
+          });
+          if (missingAddrCount > 0 && banner) {
+            banner.textContent = missingAddrCount + ' delivery drop(s) have missing or incomplete address details. Verify before dispatch.';
+            banner.classList.remove('hidden', 'is-error');
+            banner.classList.add('is-warning');
+          }
 
           empty(tbody);
           if (!rows.length) {
-            tbody.appendChild(el('tr', {}, [el('td', { colSpan: 8, className: 'empty-state', textContent: 'No deliveries scheduled for ' + formatISTDate(deliveryState.date) + '.' })]));
+            tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'No deliveries scheduled for ' + formatISTDate(deliveryState.date) + '.' })]));
             return true;
           }
 
           for (const d of rows) {
             const id = d.id || d.delivery_id || d.order_id;
-            const status = (d.delivery_status || d.status || 'scheduled').toLowerCase();
-            const fullAddr = safeText(d.delivery_address || d.address, 'Address missing');
-            const addrDiv = el('div', { className: 'address-compact', textContent: fullAddr });
-            const toggleBtn = el('button', {
-              type: 'button',
-              className: 'btn-link-inline',
-              textContent: 'Expand',
-              addEventListener: ['click', () => {
-                const exp = addrDiv.classList.toggle('is-expanded');
-                toggleBtn.textContent = exp ? 'Collapse' : 'Expand';
-              }]
-            });
+            const status = (d.status || d.delivery_status || 'scheduled').toLowerCase();
+            const custName = safeText(d.customer_name || d.customerName, 'Customer');
+            const custPhone = safeText(d.customer_phone || d.phone, '');
+            const addrCell = renderAddressSummaryCell(d.delivery_address || d.address, custPhone, custName);
 
-            const nextMap = {
-              scheduled: { status: 'packed', label: 'Mark Packed' },
-              packed: { status: 'out_for_delivery', label: 'Dispatch' },
-              out_for_delivery: { status: 'delivered', label: 'Mark Delivered' }
-            };
-            const nextAction = nextMap[status];
+            const actionBtns = [];
+            if (status === 'scheduled') {
+              actionBtns.push(el('button', { type: 'button', className: 'btn btn-primary btn-sm', textContent: 'Pack', addEventListener: ['click', () => updateDeliveryStatus(id, 'packed')] }));
+              actionBtns.push(el('button', { type: 'button', className: 'btn btn-danger btn-sm', textContent: 'Cancel', addEventListener: ['click', () => openDeliveryReasonModal(id, 'cancelled', 'Cancel Delivery')] }));
+            } else if (status === 'packed') {
+              actionBtns.push(el('button', { type: 'button', className: 'btn btn-primary btn-sm', textContent: 'Dispatch', addEventListener: ['click', () => updateDeliveryStatus(id, 'out_for_delivery')] }));
+              actionBtns.push(el('button', { type: 'button', className: 'btn btn-danger btn-sm', textContent: 'Cancel', addEventListener: ['click', () => openDeliveryReasonModal(id, 'cancelled', 'Cancel Delivery')] }));
+            } else if (status === 'out_for_delivery') {
+              actionBtns.push(el('button', { type: 'button', className: 'btn btn-success btn-sm', textContent: 'Mark Delivered', addEventListener: ['click', () => updateDeliveryStatus(id, 'delivered')] }));
+              actionBtns.push(el('button', { type: 'button', className: 'btn btn-danger btn-sm', textContent: 'Report Failure', addEventListener: ['click', () => openDeliveryReasonModal(id, 'failed', 'Report Delivery Failure')] }));
+            } else {
+              actionBtns.push(el('span', { className: 'sub-cell', textContent: humanizeStatus(status) }));
+            }
 
             const cb = el('input', {
               type: 'checkbox',
@@ -1690,22 +1880,22 @@
             tbody.appendChild(el('tr', {}, [
               el('td', {}, [cb]),
               el('td', {}, [
-                el('div', { style: { fontWeight: '600' }, textContent: safeText(d.customer_name || d.customerName, 'Customer') }),
-                el('div', { className: 'sub-cell', textContent: safeText(d.customer_phone || d.phone, '') })
-              ]),
-              el('td', {}, [addrDiv, fullAddr.length > 34 ? toggleBtn : null]),
+                el('div', { className: 'tabular-nums', style: { fontWeight: '600' }, textContent: safeText(d.delivery_order_number, '#' + id) }),
+                d.subscription_id ? el('button', { type: 'button', className: 'btn-link-inline', textContent: 'Sub #' + d.subscription_id, addEventListener: ['click', () => openSubscriptionDrawer(d.subscription_id)] }) : null
+              ].filter(Boolean)),
               el('td', {}, [
-                el('div', { textContent: safeText(d.milk_type || d.product_name, 'Fresh Milk') }),
-                el('div', { className: 'sub-cell', textContent: safeText(d.pack_size || d.size, '') })
+                el('div', { style: { fontWeight: '600' }, textContent: custName }),
+                custPhone ? el('div', { className: 'sub-cell' }, [el('a', { href: 'tel:' + custPhone.replace(/\s+/g, ''), style: { color: 'var(--admin-primary)', textDecoration: 'none' }, textContent: custPhone })]) : null
+              ].filter(Boolean)),
+              el('td', {}, [addrCell]),
+              el('td', {}, [
+                el('div', { textContent: safeText(d.product_name || d.milk_type, 'Fresh Milk') }),
+                el('div', { className: 'sub-cell', textContent: safeText(d.pack_size || d.size || d.quantity_unit, '') })
               ]),
-              el('td', { className: 'tabular-nums', textContent: String(d.quantity ?? 1) }),
-              el('td', { textContent: safeText(d.delivery_slot || d.slot, 'Morning') }),
+              el('td', { className: 'tabular-nums', textContent: String(d.quantity ?? d.quantity_num ?? 1) }),
+              el('td', { textContent: safeText(d.delivery_slot || d.time_slot || d.slot, 'Morning') }),
               el('td', {}, [el('span', { className: 'status-badge ' + badgeClassForStatus(status), textContent: humanizeStatus(status) })]),
-              el('td', {}, [
-                nextAction
-                  ? el('button', { type: 'button', className: 'btn btn-primary btn-sm', textContent: nextAction.label, addEventListener: ['click', () => updateDeliveryStatus(id, nextAction.status)] })
-                  : el('span', { className: 'sub-cell', textContent: 'Completed' })
-              ])
+              el('td', {}, [el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, actionBtns)])
             ]));
           }
           updateDeliveryBulkBar();
@@ -1714,13 +1904,39 @@
           if (err && err.name === 'AbortError') throw err;
           if (banner) {
             banner.textContent = 'Failed to load deliveries. Check connection and retry.';
-            banner.classList.remove('hidden');
+            banner.classList.remove('hidden', 'is-warning');
             banner.classList.add('is-error');
           }
           empty(tbody);
-          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 8, className: 'empty-state', textContent: 'Failed to load deliveries.' })]));
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'Failed to load deliveries.' })]));
           return false;
         }
+      }
+
+      function openDeliveryReasonModal(deliveryId, targetStatus, title) {
+        const reasonIn = el('textarea', { className: 'form-textarea', placeholder: 'Enter operational reason / note...' });
+        const saveBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-danger',
+          textContent: 'Confirm ' + humanizeStatus(targetStatus),
+          addEventListener: ['click', async () => {
+            saveBtn.disabled = true;
+            try {
+              await updateDeliveryStatus(deliveryId, targetStatus, reasonIn.value.trim());
+              closeModal();
+            } catch (err) {
+              saveBtn.disabled = false;
+            }
+          }]
+        });
+        openModal(title, [
+          el('div', { className: 'form-grid' }, [
+            el('div', {}, [el('label', { className: 'form-label', textContent: 'Operational Note / Reason' }), reasonIn])
+          ])
+        ], [
+          el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Cancel', addEventListener: ['click', closeModal] }),
+          saveBtn
+        ]);
       }
 
       function updateDeliveryBulkBar() {
@@ -1730,11 +1946,11 @@
         });
       }
 
-      async function updateDeliveryStatus(orderId, newStatus) {
+      async function updateDeliveryStatus(orderId, newStatus, note = '') {
         try {
           await apiRequest('/api/v1/operations/deliveries/' + encodeURIComponent(orderId) + '/status', {
-            method: 'PATCH',
-            body: { status: newStatus }
+            method: 'POST',
+            body: { status: newStatus, notes: note || undefined }
           });
           showToast('Delivery marked as ' + humanizeStatus(newStatus), 'success');
           await refreshManager.executeSync(false);
@@ -1756,7 +1972,7 @@
             else params.set('status', orderState.tab);
           }
           if (orderState.search) params.set('search', orderState.search);
-          if (orderState.payment) params.set('paymentStatus', orderState.payment);
+          if (orderState.payment) params.set('payment_status', orderState.payment);
 
           const data = await apiRequest('/api/v1/admin/orders?' + params.toString(), { signal });
           const rows = Array.isArray(data.orders) ? data.orders : [];
@@ -1767,7 +1983,7 @@
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
           empty(tbody);
-          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 8, className: 'empty-state', textContent: 'Failed to load orders.' })]));
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'Failed to load orders.' })]));
           return false;
         }
       }
@@ -1779,7 +1995,7 @@
         const next = document.getElementById('btnOrdersNext');
         empty(tbody);
         if (!rows.length) {
-          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 8, className: 'empty-state', textContent: 'No orders match the current filter.' })]));
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'No orders match the current filter.' })]));
           info.textContent = 'Showing 0 orders';
           prev.disabled = true;
           next.disabled = true;
@@ -1787,27 +2003,41 @@
         }
         for (const o of rows) {
           const orderNum = safeText(o.order_number || o.orderNumber);
-          const total = formatCurrencyPaise(o.total_amount_paise ?? o.totalAmountPaise) || 'Not recorded';
+          const custName = safeText(o.customer_name || o.customerName, 'Customer');
+          const custPhone = safeText(o.customer_phone || o.phone, '');
+          const total = formatCurrencyPaise(o.total_paise ?? o.total_amount_paise) || 'Not recorded';
           const payStatus = o.payment_status || o.paymentStatus || 'pending';
           const fulStatus = o.order_status || o.status || 'confirmed';
-          tbody.appendChild(el('tr', { className: 'is-clickable', addEventListener: ['click', () => openOrderDrawer(orderNum)] }, [
+          const itemsSummary = formatItemsSummary(o.items, o.item_count);
+          const addrCell = renderAddressSummaryCell(o.address || o.delivery_address, custPhone, custName, () => openOrderDrawer(orderNum, false));
+
+          tbody.appendChild(el('tr', { className: 'is-clickable', addEventListener: ['click', () => openOrderDrawer(orderNum, false)] }, [
             el('td', { className: 'tabular-nums', style: { fontWeight: '600' }, textContent: orderNum }),
             el('td', {}, [
-              el('div', { style: { fontWeight: '600' }, textContent: safeText(o.customer_name || o.customerName, 'Customer') }),
-              el('div', { className: 'sub-cell', textContent: safeText(o.customer_phone || o.phone, '') })
+              el('div', { style: { fontWeight: '600' }, textContent: custName }),
+              el('div', { className: 'sub-cell', textContent: custPhone })
             ]),
             el('td', { textContent: formatISTDateTime(o.created_at || o.createdAt) }),
-            el('td', { textContent: safeText(o.items_summary, (o.item_count ? o.item_count + ' item(s)' : 'View items')) }),
+            el('td', { textContent: itemsSummary }),
+            el('td', {}, [addrCell]),
             el('td', { className: 'tabular-nums', style: { fontWeight: '600' }, textContent: total }),
             el('td', {}, [el('span', { className: 'status-badge ' + badgeClassForStatus(payStatus), textContent: humanizeStatus(payStatus) })]),
             el('td', {}, [el('span', { className: 'status-badge ' + badgeClassForStatus(fulStatus), textContent: humanizeStatus(fulStatus) })]),
             el('td', {}, [
-              el('button', {
-                type: 'button',
-                className: 'btn btn-secondary btn-sm',
-                textContent: 'Manage',
-                addEventListener: ['click', (e) => { e.stopPropagation(); openOrderDrawer(orderNum); }]
-              })
+              el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  textContent: 'View Details',
+                  addEventListener: ['click', (e) => { e.stopPropagation(); openOrderDrawer(orderNum, false); }]
+                }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary btn-sm',
+                  textContent: 'Update Status',
+                  addEventListener: ['click', (e) => { e.stopPropagation(); openOrderDrawer(orderNum, true); }]
+                })
+              ])
             ])
           ]));
         }
@@ -1818,7 +2048,7 @@
         next.disabled = end >= orderState.total;
       }
 
-      async function openOrderDrawer(orderNumber) {
+      async function openOrderDrawer(orderNumber, expandUpdateForm = false) {
         openDrawer('Order ' + orderNumber, 'Loading details...', [el('div', { className: 'empty-state', textContent: 'Loading order details...' })]);
         try {
           const data = await apiRequest('/api/v1/admin/orders/' + encodeURIComponent(orderNumber) + '/details');
@@ -1836,70 +2066,78 @@
             cancelled: []
           };
           const nextChoices = allowedTransitions[currentStatus] || ['processing', 'out_for_delivery', 'delivered', 'cancelled'];
+          const custPhone = safeText(order.customer_phone, '');
+          const custName = safeText(order.customer_name, 'Customer');
 
+          // 1. Customer & Phone (Prioritized at top)
           const summarySec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Order Summary' }),
+            el('h4', { className: 'drawer-section-title', textContent: '1. Customer & Order Summary' }),
             el('div', { className: 'kv-grid' }, [
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Customer' }), el('div', { className: 'kv-val', textContent: custName })]),
+              el('div', {}, [
+                el('div', { className: 'kv-label', textContent: 'Phone' }),
+                custPhone
+                  ? el('div', { className: 'kv-val' }, [el('a', { href: 'tel:' + custPhone.replace(/\s+/g, ''), style: { color: 'var(--admin-primary)', textDecoration: 'none' }, textContent: custPhone })])
+                  : el('div', { className: 'kv-val', textContent: 'Not recorded' })
+              ]),
               el('div', {}, [el('div', { className: 'kv-label', textContent: 'Order Number' }), el('div', { className: 'kv-val', textContent: safeText(order.order_number || orderNumber) })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Order Date' }), el('div', { className: 'kv-val', textContent: formatISTDateTime(order.created_at) })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Customer' }), el('div', { className: 'kv-val', textContent: safeText(order.customer_name, 'Customer') })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Contact' }), el('div', { className: 'kv-val', textContent: safeText(order.customer_phone || order.customer_email) })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Order Date (IST)' }), el('div', { className: 'kv-val', textContent: formatISTDateTime(order.created_at) })]),
               el('div', {}, [el('div', { className: 'kv-label', textContent: 'Payment Status' }), el('div', { className: 'kv-val', textContent: humanizeStatus(order.payment_status) })]),
               el('div', {}, [el('div', { className: 'kv-label', textContent: 'Fulfillment Status' }), el('div', { className: 'kv-val', textContent: humanizeStatus(currentStatus) })])
             ])
           ]);
 
+          // 2. Complete Structured Delivery Address
+          const addressSec = renderAddressDetailSection(order.address || order.delivery_address || order.shipping_address, custPhone, custName, '2. Delivery Address');
+
+          // 3. Product & Quantity Breakdown (never reprice from catalog; calculate historical line total when unit price & qty exist)
           const itemsTable = el('table', { className: 'data-table' }, [
             el('thead', {}, [el('tr', {}, [
-              el('th', { textContent: 'Item' }),
+              el('th', { textContent: 'Product' }),
+              el('th', { textContent: 'Unit' }),
               el('th', { textContent: 'Qty' }),
               el('th', { textContent: 'Unit Price' }),
               el('th', { textContent: 'Line Total' })
             ])]),
             el('tbody', {}, items.length ? items.map((it) => {
-              const unitP = formatCurrencyPaise(it.unitPricePaise ?? it.unit_price_paise);
-              const lineP = formatCurrencyPaise(it.lineTotalPaise ?? it.line_total_paise ?? it.pricePaise);
+              const qty = Number(it.quantity ?? 1);
+              const unitRaw = it.unitPricePaise ?? it.unit_price_paise;
+              const unitP = formatCurrencyPaise(unitRaw);
+              const lineRaw = it.lineTotalPaise ?? it.line_total_paise ?? it.pricePaise ?? (unitRaw != null && Number.isFinite(Number(unitRaw)) && qty > 0 ? Number(unitRaw) * qty : null);
+              const lineP = formatCurrencyPaise(lineRaw);
               return el('tr', {}, [
-                el('td', {}, [
-                  el('div', { style: { fontWeight: '600' }, textContent: safeText(it.name || it.productName || it.product_name, 'Product') }),
-                  el('div', { className: 'sub-cell', textContent: safeText(it.size || it.variant || '', '') })
-                ]),
-                el('td', { className: 'tabular-nums', textContent: String(it.quantity ?? 1) }),
+                el('td', { style: { fontWeight: '600' }, textContent: safeText(it.name || it.productName || it.product_name, 'Product') }),
+                el('td', { textContent: safeText(it.unit || it.size || it.variant, '—') }),
+                el('td', { className: 'tabular-nums', textContent: String(qty) }),
                 el('td', { className: 'tabular-nums', textContent: unitP || 'Not recorded' }),
                 el('td', { className: 'tabular-nums', textContent: lineP || 'Not recorded' })
               ]);
-            }) : [el('tr', {}, [el('td', { colSpan: 4, textContent: 'No line items recorded.' })])])
+            }) : [el('tr', {}, [el('td', { colSpan: 5, textContent: 'No line items recorded.' })])])
           ]);
 
           const itemsSec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Order Items' }),
+            el('h4', { className: 'drawer-section-title', textContent: '3. Product & Quantity Breakdown' }),
             el('div', { className: 'table-scroll' }, [itemsTable])
           ]);
 
+          // 4. Payment Breakdown (authoritative backend fields: total_paise, subtotal_paise, delivery_charge_paise)
           const paymentSec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Payment Breakdown' }),
+            el('h4', { className: 'drawer-section-title', textContent: '4. Payment Breakdown' }),
             el('div', { className: 'kv-grid' }, [
               el('div', {}, [el('div', { className: 'kv-label', textContent: 'Subtotal' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.subtotal_paise) || 'Not recorded' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Fee' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.delivery_fee_paise) || '₹0' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Stored Total' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.total_amount_paise) || 'Not recorded' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Gateway Payment ID' }), el('div', { className: 'kv-val', textContent: safeText(order.razorpay_payment_id, 'Not recorded') })])
-            ])
-          ]);
-
-          const deliverySec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Delivery Details' }),
-            el('div', { className: 'kv-grid' }, [
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Address' }), el('div', { className: 'kv-val', textContent: safeText(order.delivery_address || order.shipping_address, 'Not provided') })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Partner' }), el('div', { className: 'kv-val', textContent: safeText(order.delivery_partner, 'Unassigned') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Charges' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.delivery_charge_paise ?? order.delivery_fee_paise) || '₹0' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Total Amount' }), el('div', { className: 'kv-val', textContent: formatCurrencyPaise(order.total_paise ?? order.total_amount_paise) || 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Gateway Payment ID' }), el('div', { className: 'kv-val', textContent: safeText(order.razorpay_payment_id, 'Not recorded') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Courier / Partner' }), el('div', { className: 'kv-val', textContent: safeText(order.courier_name || order.delivery_partner, 'Unassigned') })]),
               el('div', {}, [el('div', { className: 'kv-label', textContent: 'Tracking Number' }), el('div', { className: 'kv-val', textContent: safeText(order.tracking_number, 'None') })])
             ])
           ]);
 
-          // Fulfillment Status Update Form (Only shows relevant fields)
+          // 5. Fulfillment Actions (Collapsed until administrator clicks Update Status)
           const statusSelect = el('select', { className: 'form-select', id: 'drawerOrderNextStatus' },
             nextChoices.map((st) => el('option', { value: st, textContent: humanizeStatus(st) }))
           );
-          const partnerInput = el('input', { type: 'text', className: 'form-input', value: safeText(order.delivery_partner, ''), placeholder: 'e.g. Milvanta Morning Rider' });
+          const partnerInput = el('input', { type: 'text', className: 'form-input', value: safeText(order.courier_name || order.delivery_partner, ''), placeholder: 'e.g. Milvanta Morning Rider' });
           const trackingInput = el('input', { type: 'text', className: 'form-input', value: safeText(order.tracking_number, ''), placeholder: 'Optional tracking reference' });
           const etaInput = el('input', { type: 'datetime-local', className: 'form-input' });
           const noteInput = el('textarea', { className: 'form-textarea', placeholder: 'Operational note for audit log...' });
@@ -1914,6 +2152,17 @@
           };
           statusSelect.addEventListener('change', syncDispatchVisibility);
           syncDispatchVisibility();
+
+          const formWrap = el('div', { className: expandUpdateForm ? '' : 'hidden' });
+          const toggleFormBtn = el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            textContent: expandUpdateForm ? 'Hide Update Form' : 'Update Status',
+            addEventListener: ['click', () => {
+              const isHidden = formWrap.classList.toggle('hidden');
+              toggleFormBtn.textContent = isHidden ? 'Update Status' : 'Hide Update Form';
+            }]
+          });
 
           const saveBtn = el('button', { type: 'submit', className: 'btn btn-primary', textContent: 'Save Changes' });
           const updateForm = el('form', {
@@ -1934,7 +2183,7 @@
                   }
                 });
                 showToast('Order status updated to ' + humanizeStatus(statusSelect.value), 'success');
-                await openOrderDrawer(orderNumber);
+                await openOrderDrawer(orderNumber, false);
                 await refreshManager.executeSync(false);
               } catch (err) {
                 showToast(err.message || 'Failed to update order status', 'error');
@@ -1948,18 +2197,23 @@
             nextChoices.length ? dispatchFieldsWrap : null,
             nextChoices.length ? el('div', {}, [el('label', { className: 'form-label', textContent: 'Operational Note' }), noteInput]) : null,
             nextChoices.length ? el('div', { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } }, [
-              el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Cancel', addEventListener: ['click', closeDrawer] }),
+              el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Cancel', addEventListener: ['click', () => { formWrap.classList.add('hidden'); toggleFormBtn.textContent = 'Update Status'; }] }),
               saveBtn
             ]) : null
           ]);
+          formWrap.appendChild(updateForm);
 
           const updateSec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Update Fulfillment Status' }),
-            updateForm
+            el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: expandUpdateForm ? '10px' : '0' } }, [
+              el('h4', { className: 'drawer-section-title', style: { margin: 0 }, textContent: '5. Fulfillment Actions' }),
+              nextChoices.length ? toggleFormBtn : el('span', { className: 'sub-cell', textContent: 'Finalized' })
+            ]),
+            formWrap
           ]);
 
+          // 6. Activity History
           const timelineSec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Activity Timeline' }),
+            el('h4', { className: 'drawer-section-title', textContent: '6. Activity History' }),
             el('div', { className: 'timeline-list' }, history.length ? history.map((h) => {
               const prevSt = h.previous_status ? humanizeStatus(h.previous_status) + ' -> ' : '';
               const nextSt = humanizeStatus(h.new_status ?? h.order_status);
@@ -1973,18 +2227,25 @@
             }) : [el('div', { className: 'sub-cell', textContent: 'No status changes recorded yet.' })])
           ]);
 
-          openDrawer('Order ' + orderNumber, safeText(order.customer_name, 'Customer'), [summarySec, itemsSec, paymentSec, deliverySec, updateSec, timelineSec]);
+          openDrawer('Order ' + orderNumber, custName, [summarySec, addressSec, itemsSec, paymentSec, updateSec, timelineSec]);
         } catch (err) {
           openDrawer('Order ' + orderNumber, 'Error', [el('div', { className: 'empty-state', textContent: err.message || 'Could not load order details.' })]);
         }
       }
 
       // Subscriptions loader & Detail Drawer
-      function computeSubscriptionEligibility(sub) {
+      function computeSubscriptionEligibility(sub, ent = null) {
         const lifecycle = (sub.status || 'unknown').toLowerCase();
-        const paidThrough = sub.paid_through_date || sub.paidThroughDate || sub.end_date;
-        const remainingRaw = sub.remaining_eligible_days ?? sub.remainingDays;
-        const hasVerifiedPayment = Boolean(sub.razorpay_payment_id || sub.payment_verified || sub.verified_payment_count > 0 || (sub.paid_amount_paise && Number(sub.paid_amount_paise) > 0));
+        const paidThrough = sub.effective_paid_through_date || (ent && ent.effectivePaidThroughDate) || sub.paid_through_date || sub.paidThroughDate;
+        const remainingRaw = sub.remaining_eligible_days ?? (ent && ent.remainingDeliveries) ?? sub.remainingDays;
+        const subNotes = typeof sub.notes === 'object' && sub.notes !== null ? sub.notes : {};
+        const hasVerifiedPayment = Boolean(
+          (ent && Number(ent.verifiedPaidAmountPaise || 0) > 0)
+          || subNotes.lastPaymentId
+          || sub.razorpay_payment_id
+          || sub.payment_verified
+          || Number(sub.verified_payment_count || 0) > 0
+        );
         const today = getTodayYMD();
 
         if (lifecycle === 'paused') return { label: 'Paused', badge: 'badge-warning', remainingText: remainingRaw != null ? String(remainingRaw) : 'Paused' };
@@ -2039,7 +2300,7 @@
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
           empty(tbody);
-          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'Failed to load subscriptions.' })]));
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 10, className: 'empty-state', textContent: 'Failed to load subscriptions.' })]));
           return false;
         }
       }
@@ -2051,7 +2312,7 @@
         const next = document.getElementById('btnSubsNext');
         empty(tbody);
         if (!rows.length) {
-          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 9, className: 'empty-state', textContent: 'No subscriptions match this filter.' })]));
+          tbody.appendChild(el('tr', {}, [el('td', { colSpan: 10, className: 'empty-state', textContent: 'No subscriptions match this filter.' })]));
           info.textContent = 'Showing 0 subscriptions';
           prev.disabled = true;
           next.disabled = true;
@@ -2059,8 +2320,13 @@
         }
         for (const s of rows) {
           const elg = computeSubscriptionEligibility(s);
-          const dailyPrice = formatCurrencyPaise(s.daily_price_paise ?? s.price_paise) || 'Not recorded';
-          const paidThrough = s.paid_through_date || s.paidThroughDate || s.end_date;
+          const dailyPrice = formatCurrencyPaise(s.cost_per_day_paise ?? s.daily_price_paise ?? s.price_paise) || 'Not recorded';
+          const paidThrough = s.effective_paid_through_date || s.paid_through_date || s.paidThroughDate;
+          const freq = safeText(s.frequency, 'Daily');
+          const slot = safeText(s.time_slot || s.delivery_slot, 'Morning');
+          const qtyPack = safeText(s.quantity || s.pack_size || s.selling_unit, '') + (s.quantity_num ? ' × ' + s.quantity_num : '');
+          const addrCell = renderAddressSummaryCell(s.delivery_address || s.address, s.customer_phone, s.customer_name, () => openSubscriptionDrawer(s.id));
+
           tbody.appendChild(el('tr', { className: 'is-clickable', addEventListener: ['click', () => openSubscriptionDrawer(s.id)] }, [
             el('td', { className: 'tabular-nums', style: { fontWeight: '600' }, textContent: '#' + s.id }),
             el('td', {}, [
@@ -2069,12 +2335,16 @@
             ]),
             el('td', {}, [
               el('div', { textContent: safeText(s.product_name, 'Fresh Milk') }),
-              el('div', { className: 'sub-cell', textContent: safeText(s.pack_size || s.selling_unit, '') + ' × ' + (s.quantity ?? 1) })
+              el('div', { className: 'sub-cell', textContent: qtyPack })
             ]),
-            el('td', { textContent: safeText(s.plan_type || s.schedule, 'Daily') }),
+            el('td', {}, [
+              el('div', { textContent: humanizeStatus(freq) }),
+              el('div', { className: 'sub-cell', textContent: humanizeStatus(slot) })
+            ]),
             el('td', { className: 'tabular-nums', textContent: dailyPrice }),
             el('td', { textContent: formatISTDate(paidThrough) }),
             el('td', { className: 'tabular-nums', textContent: elg.remainingText }),
+            el('td', {}, [addrCell]),
             el('td', {}, [
               el('span', { className: 'status-badge ' + elg.badge, textContent: elg.label }),
               el('div', { className: 'sub-cell', textContent: 'Status: ' + humanizeStatus(s.status) })
@@ -2096,49 +2366,117 @@
         try {
           const data = await apiRequest('/api/v1/admin/subscriptions/' + encodeURIComponent(subId) + '/details');
           const s = data.subscription || data;
-          const elg = computeSubscriptionEligibility(s);
-          const calendar = Array.isArray(data.deliveries) ? data.deliveries : [];
+          const ent = data.entitlement || {};
+          const subNotes = typeof s.notes === 'object' && s.notes !== null ? s.notes : {};
+          const elg = computeSubscriptionEligibility(s, ent);
+          const calObj = data.calendar || {};
+          const calDays = Array.isArray(calObj.days) ? calObj.days : [];
+          const pauses = Array.isArray(data.pauses) ? data.pauses : [];
+          const skips = Array.isArray(data.skips) ? data.skips : [];
+          const ledger = Array.isArray(data.ledger) ? data.ledger : [];
+          const deliveryOrders = Array.isArray(data.deliveryOrders) ? data.deliveryOrders : [];
+          const subRefunds = Array.isArray(data.refunds) ? data.refunds : [];
 
-          const summary = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Entitlement & Lifecycle' }),
-            el('div', { className: 'kv-grid' }, [
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Lifecycle Status' }), el('div', { className: 'kv-val', textContent: humanizeStatus(s.status) })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Eligibility' }), el('div', { className: 'kv-val', textContent: elg.label })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Paid-Through Date' }), el('div', { className: 'kv-val', textContent: formatISTDate(s.paid_through_date || s.end_date) })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Remaining Eligible Days' }), el('div', { className: 'kv-val', textContent: elg.remainingText })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Verified Payment' }), el('div', { className: 'kv-val', textContent: safeText(s.razorpay_payment_id, 'No verified payment recorded') })])
-            ])
-          ]);
+          // Authoritative verified payment — NEVER fall back to contract total_amount_paise!
+          const verifiedPaidPaise = ent.verifiedPaidAmountPaise != null ? Number(ent.verifiedPaidAmountPaise) : null;
+          const contractPaise = s.total_amount_paise != null ? Number(s.total_amount_paise) : null;
+          const dailyRate = formatCurrencyPaise(s.cost_per_day_paise ?? s.daily_price_paise) || 'Not recorded';
+          const paymentRef = safeText(subNotes.lastPaymentId || subNotes.paymentId || s.razorpay_subscription_id, 'No payment reference recorded');
+          const paidThrough = s.effective_paid_through_date || ent.effectivePaidThroughDate || s.paid_through_date;
+          const remainingDeliv = ent.remainingDeliveries != null ? ent.remainingDeliveries : (s.remaining_eligible_days ?? 'Unknown');
+          const deliveredCount = ent.deliveredCount != null ? ent.deliveredCount : deliveryOrders.filter((d) => d.status === 'delivered').length;
 
-          const details = el('div', { className: 'drawer-section' }, [
+          const custSec = el('div', { className: 'drawer-section' }, [
             el('h4', { className: 'drawer-section-title', textContent: 'Customer & Plan' }),
             el('div', { className: 'kv-grid' }, [
               el('div', {}, [el('div', { className: 'kv-label', textContent: 'Customer' }), el('div', { className: 'kv-val', textContent: safeText(s.customer_name) })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Phone' }), el('div', { className: 'kv-val', textContent: safeText(s.customer_phone) })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Product & Qty' }), el('div', { className: 'kv-val', textContent: safeText(s.product_name) + ' (' + (s.quantity ?? 1) + ')' })]),
-              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Address' }), el('div', { className: 'kv-val', textContent: safeText(s.delivery_address) })])
+              el('div', {}, [
+                el('div', { className: 'kv-label', textContent: 'Phone' }),
+                s.customer_phone
+                  ? el('div', { className: 'kv-val' }, [el('a', { href: 'tel:' + String(s.customer_phone).replace(/\s+/g, ''), style: { color: 'var(--admin-primary)', textDecoration: 'none' }, textContent: s.customer_phone })])
+                  : el('div', { className: 'kv-val', textContent: 'Not recorded' })
+              ]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Email' }), el('div', { className: 'kv-val', textContent: safeText(s.customer_email) })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Product & Pack' }), el('div', { className: 'kv-val', textContent: safeText(s.product_name) + ' · ' + safeText(s.quantity, '') + (s.quantity_num ? ' × ' + s.quantity_num : '') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Frequency' }), el('div', { className: 'kv-val', textContent: humanizeStatus(s.frequency || 'daily') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Time Slot' }), el('div', { className: 'kv-val', textContent: humanizeStatus(s.time_slot || s.delivery_slot || 'morning') })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Daily Price' }), el('div', { className: 'kv-val', textContent: dailyRate })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Start Date' }), el('div', { className: 'kv-val', textContent: formatISTDate(subNotes.startDate || s.created_at) })])
+            ])
+          ]);
+
+          const addrSec = renderAddressDetailSection(s.delivery_address || s.address, s.customer_phone, s.customer_name, 'Delivery Address');
+
+          const entitlementSec = el('div', { className: 'drawer-section' }, [
+            el('h4', { className: 'drawer-section-title', textContent: 'Entitlement & Verified Payment' }),
+            el('div', { className: 'kv-grid' }, [
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Lifecycle Status' }), el('div', { className: 'kv-val', textContent: humanizeStatus(s.status) })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Delivery Eligibility' }), el('div', { className: 'kv-val', textContent: elg.label })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Verified Paid Amount' }), el('div', { className: 'kv-val', style: { color: verifiedPaidPaise > 0 ? 'var(--admin-success)' : 'var(--admin-warning)' }, textContent: verifiedPaidPaise !== null ? (formatCurrencyPaise(verifiedPaidPaise) || '₹0') : 'No verified payment recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Contract Total' }), el('div', { className: 'kv-val', textContent: contractPaise !== null ? (formatCurrencyPaise(contractPaise) || 'Not recorded') : 'Not recorded' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Payment Reference' }), el('div', { className: 'kv-val', textContent: paymentRef })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Effective Paid-Through' }), el('div', { className: 'kv-val', textContent: formatISTDate(paidThrough) })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Remaining Eligible Days' }), el('div', { className: 'kv-val', textContent: elg.remainingText })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Remaining / Delivered' }), el('div', { className: 'kv-val', textContent: String(remainingDeliv) + ' remaining · ' + String(deliveredCount) + ' delivered' })]),
+              el('div', {}, [el('div', { className: 'kv-label', textContent: 'Next Eligible Delivery' }), el('div', { className: 'kv-val', textContent: formatISTDate(s.next_eligible_delivery) })])
             ])
           ]);
 
           const calSec = el('div', { className: 'drawer-section' }, [
-            el('h4', { className: 'drawer-section-title', textContent: 'Recent Delivery Calendar' }),
-            el('div', { className: 'timeline-list' }, calendar.length ? calendar.slice(0, 10).map((c) => el('div', { className: 'timeline-item' }, [
-              el('div', { style: { fontWeight: '600', fontSize: '0.82rem' }, textContent: formatISTDate(c.delivery_date) + ' · ' + humanizeStatus(c.status) })
-            ])) : [el('div', { className: 'sub-cell', textContent: 'No calendar entries recorded.' })])
+            el('h4', { className: 'drawer-section-title', textContent: 'Monthly Delivery Calendar (' + safeText(calObj.monthName, '') + ' ' + safeText(calObj.year, '') + ')' }),
+            calDays.length
+              ? el('div', { className: 'calendar-matrix' }, calDays.map((day) => el('div', { className: 'cal-cell' }, [
+                  el('div', { className: 'cal-cell-header', textContent: String(day.day) }),
+                  el('div', { className: 'cal-badge badge-' + safeText(day.status, 'none'), textContent: safeText(day.status, 'none') })
+                ])))
+              : el('div', { className: 'sub-cell', textContent: 'No calendar grid returned for this month.' })
           ]);
 
-          openDrawer('Subscription #' + subId, safeText(s.customer_name, 'Customer'), [summary, details, calSec]);
+          const ordersSec = el('div', { className: 'drawer-section' }, [
+            el('h4', { className: 'drawer-section-title', textContent: 'Generated Delivery Orders (' + deliveryOrders.length + ')' }),
+            el('div', { className: 'timeline-list' }, deliveryOrders.length ? deliveryOrders.slice(0, 12).map((o) => el('div', { className: 'timeline-item' }, [
+              el('div', { style: { fontWeight: '600', fontSize: '0.82rem' }, textContent: formatISTDate(o.delivery_date) + ' · ' + humanizeStatus(o.status) + (o.delivery_order_number ? ' (' + o.delivery_order_number + ')' : '') })
+            ])) : [el('div', { className: 'sub-cell', textContent: 'No delivery orders generated yet.' })])
+          ]);
+
+          const skipsPausesSec = el('div', { className: 'drawer-section' }, [
+            el('h4', { className: 'drawer-section-title', textContent: 'Pauses (' + pauses.length + ') & Skipped Dates (' + skips.length + ')' }),
+            el('div', { className: 'timeline-list' }, [
+              ...pauses.map((p) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontSize: '0.82rem', fontWeight: '600' }, textContent: 'Paused: ' + formatISTDate(p.pause_start_date) + ' to ' + formatISTDate(p.pause_end_date || p.resume_date) + (p.status ? ' (' + humanizeStatus(p.status) + ')' : '') })
+              ])),
+              ...skips.map((sk) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontSize: '0.82rem' }, textContent: 'Skipped: ' + formatISTDate(sk.skip_date) + (sk.reason ? ' — ' + sk.reason : '') })
+              ])),
+              (!pauses.length && !skips.length) ? el('div', { className: 'sub-cell', textContent: 'No pauses or skipped dates recorded.' }) : null
+            ].filter(Boolean))
+          ]);
+
+          const ledgerRefundsSec = el('div', { className: 'drawer-section' }, [
+            el('h4', { className: 'drawer-section-title', textContent: 'Entitlement Ledger (' + ledger.length + ') & Refunds (' + subRefunds.length + ')' }),
+            el('div', { className: 'timeline-list' }, [
+              ...ledger.slice(0, 8).map((l) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontSize: '0.8rem' }, textContent: formatISTDateTime(l.created_at) + ' · ' + safeText(l.event_type || l.entry_type, 'Entry') + (l.days_delta != null ? ' (' + (l.days_delta > 0 ? '+' : '') + l.days_delta + ' days)' : '') })
+              ])),
+              ...subRefunds.map((rf) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontSize: '0.8rem', fontWeight: '600' }, textContent: 'Refund ' + safeText(rf.request_number || ('#' + rf.id)) + ' · ' + humanizeStatus(rf.status) + ' · ' + (formatCurrencyPaise(rf.approved_amount_paise ?? rf.requested_amount_paise) || '') })
+              ])),
+              (!ledger.length && !subRefunds.length) ? el('div', { className: 'sub-cell', textContent: 'No ledger or refund entries recorded.' }) : null
+            ].filter(Boolean))
+          ]);
+
+          openDrawer('Subscription #' + subId, safeText(s.customer_name, 'Customer'), [custSec, addrSec, entitlementSec, calSec, ordersSec, skipsPausesSec, ledgerRefundsSec]);
         } catch (err) {
           openDrawer('Subscription #' + subId, 'Error', [el('div', { className: 'empty-state', textContent: err.message || 'Could not load subscription details.' })]);
         }
       }
 
-      // Milk & Inventory loader
+      // Milk & Inventory loader (Uses GET /api/v1/admin/milk-capacity?date=YYYY-MM-DD)
       async function loadDemandAndInventory(signal) {
         if (demandState.subTab === 'milk-supply') {
           try {
             const [capRes, forecastRes] = await Promise.all([
-              apiRequest('/api/v1/admin/milk-capacity/defaults?date=' + encodeURIComponent(demandState.date), { signal }),
+              apiRequest('/api/v1/admin/milk-capacity?date=' + encodeURIComponent(demandState.date), { signal }),
               apiRequest('/api/v1/admin/demand-forecast?date=' + encodeURIComponent(demandState.date), { signal }).catch(() => null)
             ]);
             renderMilkCapacityCards(capRes);
@@ -2146,6 +2484,12 @@
             return true;
           } catch (err) {
             if (err && err.name === 'AbortError') throw err;
+            const banner = document.getElementById('milkBaselineBanner');
+            if (banner) {
+              banner.textContent = 'Milk capacity unavailable. Unable to fetch live supply data from backend.';
+              banner.classList.remove('hidden', 'is-warning');
+              banner.classList.add('is-error');
+            }
             return false;
           }
         }
@@ -2163,8 +2507,18 @@
       }
 
       function renderMilkCapacityCards(capRes) {
-        const cow = (capRes && capRes.cow) || {};
-        const buf = (capRes && capRes.buffalo) || {};
+        const cap = (capRes && (capRes.capacity || capRes)) || {};
+        const cow = cap.cow || null;
+        const buf = cap.buffalo || null;
+        if (!cow || !buf) {
+          const banner = document.getElementById('milkBaselineBanner');
+          if (banner) {
+            banner.textContent = 'Milk capacity unavailable from backend.';
+            banner.classList.remove('hidden', 'is-warning');
+            banner.classList.add('is-error');
+          }
+          return;
+        }
 
         const cowDef = Number(cow.defaultLitres ?? cow.dailyLimitLitres ?? 100);
         const bufDef = Number(buf.defaultLitres ?? buf.dailyLimitLitres ?? 25);
@@ -2173,11 +2527,11 @@
         document.getElementById('settingsCowDefault').textContent = cowDef + ' Litres / day';
         document.getElementById('settingsBuffaloDefault').textContent = bufDef + ' Litres / day';
 
-        const cowTotal = Number(cow.dailyLimitLitres ?? cowDef);
+        const cowTotal = Number(cow.dailyLimitLitres ?? cow.effectiveLitres ?? cowDef);
         const cowOne = Number(cow.paidOneTimeLitres ?? 0);
         const cowSub = Number(cow.activeSubscriptionLitres ?? 0);
         const cowHold = Number(cow.activeReservationLitres ?? 0);
-        const cowRem = Number(cow.remainingLitres ?? Math.max(0, cowTotal - cowOne - cowSub - cowHold));
+        const cowRem = cow.remainingLitres != null ? Number(cow.remainingLitres) : Math.max(0, cowTotal - cowOne - cowSub - cowHold);
         const cowPct = Math.min(100, Math.round(Number(cow.utilizationPercent ?? (cowTotal > 0 ? ((cowTotal - cowRem) / cowTotal) * 100 : 0))));
 
         document.getElementById('cowTotalVal').textContent = cowTotal + 'L';
@@ -2188,11 +2542,11 @@
         document.getElementById('cowUtilPctVal').textContent = cowPct + '%';
         document.getElementById('cowUtilBar').style.width = cowPct + '%';
 
-        const bufTotal = Number(buf.dailyLimitLitres ?? bufDef);
+        const bufTotal = Number(buf.dailyLimitLitres ?? buf.effectiveLitres ?? bufDef);
         const bufOne = Number(buf.paidOneTimeLitres ?? 0);
         const bufSub = Number(buf.activeSubscriptionLitres ?? 0);
         const bufHold = Number(buf.activeReservationLitres ?? 0);
-        const bufRem = Number(buf.remainingLitres ?? Math.max(0, bufTotal - bufOne - bufSub - bufHold));
+        const bufRem = buf.remainingLitres != null ? Number(buf.remainingLitres) : Math.max(0, bufTotal - bufOne - bufSub - bufHold);
         const bufPct = Math.min(100, Math.round(Number(buf.utilizationPercent ?? (bufTotal > 0 ? ((bufTotal - bufRem) / bufTotal) * 100 : 0))));
 
         document.getElementById('buffaloTotalVal').textContent = bufTotal + 'L';
@@ -2216,7 +2570,7 @@
         const banner = document.getElementById('milkBaselineBanner');
         if (!isConfirmed) {
           banner.textContent = 'Baseline daily milk capacity has not been confirmed by the owner. Confirm baseline to enable customer milk checkout.';
-          banner.classList.remove('hidden');
+          banner.classList.remove('hidden', 'is-error');
           banner.classList.add('is-warning');
         } else {
           banner.textContent = '';
@@ -2260,7 +2614,10 @@
             el('td', { textContent: safeText(p.category) }),
             el('td', { className: 'tabular-nums', textContent: String(stock) }),
             el('td', {}, [el('span', { className: 'status-badge ' + (stock <= 0 ? 'badge-error' : (low ? 'badge-warning' : 'badge-success')), textContent: stock <= 0 ? 'Out of Stock' : (low ? 'Low Stock' : 'In Stock') })]),
-            el('td', {}, [el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent: 'Adjust Stock', addEventListener: ['click', () => openAdjustStockModal(p)] })])
+            el('td', {}, [el('div', { style: { display: 'flex', gap: '6px' } }, [
+              el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent: 'Adjust Stock', addEventListener: ['click', () => openAdjustStockModal(p)] }),
+              el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent: 'History', addEventListener: ['click', () => openInventoryHistoryModal(p)] })
+            ])])
           ]));
         }
       }
@@ -2554,10 +2911,16 @@
       async function loadReports(signal) {
         try {
           const data = await apiRequest('/api/v1/admin/reports?from=' + encodeURIComponent(reportState.from) + '&to=' + encodeURIComponent(reportState.to) + '&type=summary', { signal });
-          document.getElementById('repCollectedSales').textContent = formatCurrencyPaise(data.collectedRevenuePaise ?? data.totalRevenuePaise ?? 0) || '₹0';
-          document.getElementById('repSubCollections').textContent = formatCurrencyPaise(data.subscriptionCollectionsPaise ?? 0) || '₹0';
-          document.getElementById('repRefundsTotal').textContent = formatCurrencyPaise(data.refundsApprovedPaise ?? 0) || '₹0';
-          document.getElementById('repDeliveryPerf').textContent = String(data.deliveryCompletionPercent ?? 0) + '%';
+          const rev = data.revenue || {};
+          const del = data.deliveries || {};
+          const collectedPaise = rev.netCollectedRevenuePaise ?? rev.totalPaidRevenuePaise ?? data.collectedRevenuePaise ?? 0;
+          const subPaise = rev.subscriptionRevenuePaise ?? data.subscriptionCollectionsPaise ?? 0;
+          const refPaise = rev.totalRefundedPaise ?? data.refundsApprovedPaise ?? 0;
+          const perfPct = del.successRatePct ?? data.deliveryCompletionPercent ?? 0;
+          document.getElementById('repCollectedSales').textContent = formatCurrencyPaise(collectedPaise) || '₹0';
+          document.getElementById('repSubCollections').textContent = formatCurrencyPaise(subPaise) || '₹0';
+          document.getElementById('repRefundsTotal').textContent = formatCurrencyPaise(refPaise) || '₹0';
+          document.getElementById('repDeliveryPerf').textContent = String(perfPct) + '%';
           return true;
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
@@ -2565,12 +2928,30 @@
         }
       }
 
+      async function openInventoryHistoryModal(product) {
+        openModal('Stock History: ' + safeText(product.name), [el('div', { className: 'empty-state', textContent: 'Loading stock history...' })], [el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Close', addEventListener: ['click', closeModal] })]);
+        try {
+          const data = await apiRequest('/api/v1/admin/inventory/' + encodeURIComponent(product.id) + '/history');
+          const rows = Array.isArray(data.history) ? data.history : [];
+          const bodyNode = rows.length
+            ? el('div', { className: 'timeline-list' }, rows.map((h) => el('div', { className: 'timeline-item' }, [
+                el('div', { style: { fontWeight: '600', fontSize: '0.82rem' }, textContent: (h.change_amount > 0 ? '+' : '') + String(h.change_amount ?? 0) + ' -> ' + String(h.new_quantity ?? '—') }),
+                el('div', { className: 'sub-cell', textContent: formatISTDateTime(h.created_at) + ' · ' + safeText(h.reason, 'Adjustment') })
+              ])))
+            : el('div', { className: 'empty-state', textContent: 'No stock adjustments recorded.' });
+          openModal('Stock History: ' + safeText(product.name), [bodyNode], [el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Close', addEventListener: ['click', closeModal] })]);
+        } catch (err) {
+          openModal('Stock History: ' + safeText(product.name), [el('div', { className: 'empty-state text-danger', textContent: err.message || 'Could not load stock history.' })], [el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Close', addEventListener: ['click', closeModal] })]);
+        }
+      }
+
       async function loadSettings(signal) {
         try {
-          const capRes = await apiRequest('/api/v1/admin/milk-capacity/defaults?date=' + encodeURIComponent(getTodayYMD()), { signal }).catch(() => null);
-          if (capRes) {
-            const cowDef = Number(capRes.cow?.defaultLitres ?? capRes.cow?.dailyLimitLitres ?? 100);
-            const bufDef = Number(capRes.buffalo?.defaultLitres ?? capRes.buffalo?.dailyLimitLitres ?? 25);
+          const capRes = await apiRequest('/api/v1/admin/milk-capacity?date=' + encodeURIComponent(getTodayYMD()), { signal }).catch(() => null);
+          const cap = capRes && (capRes.capacity || capRes);
+          if (cap && cap.cow && cap.buffalo) {
+            const cowDef = Number(cap.cow.defaultLitres ?? cap.cow.dailyLimitLitres ?? 100);
+            const bufDef = Number(cap.buffalo.defaultLitres ?? cap.buffalo.dailyLimitLitres ?? 25);
             document.getElementById('settingsCowDefault').textContent = cowDef + ' Litres / day';
             document.getElementById('settingsBuffaloDefault').textContent = bufDef + ' Litres / day';
           }
@@ -2592,8 +2973,8 @@
             saveBtn.disabled = true;
             try {
               await apiRequest('/api/v1/admin/milk-capacity/defaults', {
-                method: 'PUT',
-                body: { cowLitres: Number(cowIn.value), buffaloLitres: Number(bufIn.value) }
+                method: 'POST',
+                body: { cowLitres: Number(cowIn.value), buffaloLitres: Number(bufIn.value), date: demandState.date }
               });
               closeModal();
               showToast('Default daily milk capacities updated', 'success');
@@ -3111,8 +3492,8 @@
           const inp = document.getElementById('cowOverrideLitresInput');
           try {
             await apiRequest('/api/v1/admin/milk-capacity/overrides', {
-              method: 'PUT',
-              body: { date: demandState.date, milkType: 'cow', dailyLimitLitres: Number(inp.value) }
+              method: 'POST',
+              body: { deliveryDate: demandState.date, cowLitres: Number(inp.value) }
             });
             delete inp.dataset.dirty;
             showToast('Cow Milk capacity updated for ' + formatISTDate(demandState.date), 'success');
@@ -3126,8 +3507,8 @@
           const inp = document.getElementById('buffaloOverrideLitresInput');
           try {
             await apiRequest('/api/v1/admin/milk-capacity/overrides', {
-              method: 'PUT',
-              body: { date: demandState.date, milkType: 'buffalo', dailyLimitLitres: Number(inp.value) }
+              method: 'POST',
+              body: { deliveryDate: demandState.date, buffaloLitres: Number(inp.value) }
             });
             delete inp.dataset.dirty;
             showToast('Buffalo Milk capacity updated for ' + formatISTDate(demandState.date), 'success');

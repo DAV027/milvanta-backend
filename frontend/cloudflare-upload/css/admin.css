@@ -1555,9 +1555,70 @@ textarea:focus-visible {
 /* Empty / Error State */
 .empty-state {
   text-align: center;
-  padding: 36px 20px;
+  padding: 28px 20px;
   color: var(--admin-text-muted);
   font-size: 0.85rem;
+}
+
+/* Structured Address & Calendar Helpers (Scoped to Admin) */
+.address-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.calendar-matrix {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cal-cell {
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-sm);
+  padding: 6px 4px;
+  text-align: center;
+  background: var(--admin-card);
+}
+
+.cal-cell-header {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--admin-text);
+  margin-bottom: 3px;
+}
+
+.cal-badge {
+  font-size: 0.62rem;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 4px;
+  text-transform: capitalize;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-badge.badge-delivered { background: var(--admin-success-bg); color: var(--admin-success); }
+.cal-badge.badge-scheduled, .cal-badge.badge-eligible { background: var(--admin-info-bg); color: var(--admin-info); }
+.cal-badge.badge-skipped, .cal-badge.badge-paused { background: var(--admin-warning-bg); color: var(--admin-warning); }
+.cal-badge.badge-failed, .cal-badge.badge-cancelled { background: var(--admin-error-bg); color: var(--admin-error); }
+.cal-badge.badge-none { background: var(--admin-border-subtle); color: var(--admin-text-muted); }
+
+.attention-clear-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: var(--admin-radius-sm);
+  background: #F0FDF4;
+  border: 1px solid var(--admin-success-border);
+  color: var(--admin-success);
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 /* ============================================================================
