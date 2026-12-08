@@ -485,6 +485,7 @@ function setAuthToken(token) {
 const state = {
   selectedCategory: 'Fresh Milk',
   catalogLoading: true,
+  catalogRetrying: false,
   viewMode: 'carousel',
   dietaryFilter: 'all',
   sortBy: 'featured',
@@ -1253,9 +1254,48 @@ function clearCustomerSessionImmediately() {
 }
 
 // Live Catalog Loader
-async function loadCatalog() {
+// Public read-only catalog: cold starts must not log out customers or retry mutations.
+let catalogFlight = null;
+async function fetchPublishedCatalog() {
+  const timeouts = [15000, 30000, 35000];
+  for (let attempt = 0; attempt < timeouts.length; attempt++) {
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), timeouts[attempt]);
+    try {
+      const response = await fetch(`${API_URL}/api/v1/products`, {
+        method: 'GET', credentials: 'omit', cache: 'no-store', signal: controller.signal
+      });
+      if (!response.ok) {
+        const error = new Error('Catalog request failed (' + response.status + ')');
+        error.noRetry = response.status >= 400 && response.status < 500 &&
+          ![408, 425, 429].includes(response.status);
+        throw error;
+      }
+      const data = await response.json();
+      if (!Array.isArray(data.products)) throw new Error('Invalid live catalog');
+      return data;
+    } catch (error) {
+      if (error.noRetry || attempt === timeouts.length - 1) throw error;
+      state.catalogRetrying = true;
+      renderCatalog();
+    } finally {
+      clearTimeout(deadline);
+    }
+    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1000 : 3000));
+  }
+}
+
+function loadCatalog() {
+  if (catalogFlight) return catalogFlight;
+  catalogFlight = loadCatalogOnce().finally(() => { catalogFlight = null; });
+  return catalogFlight;
+}
+
+async function loadCatalogOnce() {
   state.catalogLoading = true;
+  state.catalogRetrying = false;
   state.catalogConnected = false;
+  renderCatalog();
   if (!API_URL) {
     state.catalogLoading = false;
     products = [];
@@ -1266,8 +1306,7 @@ async function loadCatalog() {
     return;
   }
   try {
-    const data = await apiRequest('/api/v1/products');
-    if (!Array.isArray(data.products)) throw new Error('Invalid live catalog');
+    const data = await fetchPublishedCatalog();
     
     // Merge live DB products with rich client metadata (excluding any bone-in pickles)
     const liveProducts = data.products
@@ -1311,6 +1350,29 @@ async function loadCatalog() {
         p.remainingLitres = 0;
       }
     });
+
+
+    // Never restore products absent from the live catalog or deactivated by admin.
+    state.catalogConnected = true;
+    state.catalogLoading = false;
+    state.catalogRetrying = false;
+    products = liveProducts;
+    const allowedIds = new Set(liveProducts.map(product => Number(product.id)));
+    const oldCount = state.cart.length;
+    state.cart = state.cart.filter(item => allowedIds.has(Number(item.id)));
+    if (state.cart.length !== oldCount) {
+      saveCart();
+      state.checkoutNotice = 'Some items were removed because they are not in the active catalog.';
+    }
+    window.products = products;
+    $('#storeNotice')?.classList.add('hidden');
+    renderCategories();
+    renderCatalog();
+    renderCart();
+    updateBadge();
+
+    // Catalog and category navigation are already visible. Capacity is an independent
+    // best-effort read; the Buy Once flow still verifies the selected delivery date.
     try {
       const capRes = await apiRequest('/api/v1/milk-capacity/available');
       if (capRes && capRes.success) {
@@ -1326,27 +1388,10 @@ async function loadCatalog() {
         });
       }
     } catch {}
-
-    // Never restore products absent from the live catalog or deactivated by admin.
-    state.catalogConnected = true;
-    state.catalogLoading = false;
-    products = liveProducts;
-    const allowedIds = new Set(liveProducts.map(product => Number(product.id)));
-    const oldCount = state.cart.length;
-    state.cart = state.cart.filter(item => allowedIds.has(Number(item.id)));
-    if (state.cart.length !== oldCount) {
-      saveCart();
-      state.checkoutNotice = 'Some items were removed because they are not in the active catalog.';
-    }
-    window.products = products;
-    $('#storeNotice')?.classList.add('hidden');
-    renderCategories();
-    renderCatalog();
-    renderCart();
-    updateBadge();
   } catch (error) {
     state.catalogConnected = false;
     state.catalogLoading = false;
+    state.catalogRetrying = false;
     // Fail closed: never expose disabled or stale products on API failure.
     products = [];
     window.products = products;
@@ -1858,11 +1903,13 @@ function renderCatalog() {
 
   if (!list.length) {
     container.style.transform = 'none';
+    if (prevBtn) prevBtn.style.display = 'none';
+    if (nextBtn) nextBtn.style.display = 'none';
     container.innerHTML = `
-      <div style="width: 100%; min-width: 320px; padding: 48px 20px; text-align: center; color: var(--text-muted); margin: 0 auto; grid-column: 1 / -1;">
+      <div role="status" aria-live="polite" style="width: 100%; min-width: 0; padding: 48px 20px; text-align: center; color: var(--text-muted); margin: 0 auto; grid-column: 1 / -1;">
         <h3 style="font-family: var(--serif); font-size: 1.6rem; color: var(--text); margin-bottom: 8px;">${state.catalogLoading ? 'Loading products…' : (!state.catalogConnected ? 'Products temporarily unavailable' : 'No items match your selection')}</h3>
-        <p style="font-size: 0.88rem;">${state.catalogLoading ? 'Checking live product availability.' : (!state.catalogConnected ? 'We could not verify current stock. Please try again shortly.' : 'Try a different category or check back soon.')}</p>
-        ${state.catalogConnected ? '<button class="card-add-btn" type="button" data-reset-filter style="margin-top: 14px;">Browse All Products</button>' : ''}
+        <p style="font-size: 0.88rem;">${state.catalogLoading ? (state.catalogRetrying ? 'Reconnecting to the store automatically…' : 'Checking live product availability.') : (!state.catalogConnected ? 'We could not verify current stock. Please retry without reloading the page.' : 'Try a different category or check back soon.')}</p>
+        ${state.catalogConnected ? '<button class="card-add-btn" type="button" data-reset-filter style="margin-top: 14px;">Browse All Products</button>' : (!state.catalogLoading ? '<button class="card-add-btn" type="button" data-retry-catalog style="margin-top: 14px;">Try Again</button>' : '')}
       </div>`;
     if (dotsContainer) dotsContainer.innerHTML = '';
     return;
@@ -3364,6 +3411,9 @@ document.addEventListener('DOMContentLoaded', () => {
   renderCart();
   updateBadge();
   loadCatalog();
+  window.addEventListener('online', () => {
+    if (!state.catalogConnected && !state.catalogLoading) loadCatalog();
+  });
   restoreSession();
   updatePincodeDisplays(state.pincode);
   updateAccountButton();
@@ -3984,6 +4034,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const remove = event.target.closest('[data-remove]');
     if (remove) {
       removeFromCart(Number(remove.dataset.remove), decodeURIComponent(remove.dataset.variant || ''));
+      return;
+    }
+
+    if (event.target.closest('[data-retry-catalog]')) {
+      loadCatalog();
       return;
     }
 
