@@ -12,9 +12,12 @@
     <link rel="icon" href="assets/milvanta-mark.jpg" type="image/jpeg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="preconnect" href="https://milvanta-backend.onrender.com" crossorigin />
+    <link rel="preload" as="script" href="js/script.js?v=20261210-perf2" />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
     <link rel="stylesheet" href="css/style.css?v=20261012-3" />
-    <link rel="stylesheet" href="css/storefront.css?v=20261204-fullcatalog" />
+    <link rel="stylesheet" href="css/storefront.css?v=20261210-perf" />
   </head>
   <body>
     <div class="page-shell">
@@ -108,12 +111,12 @@
         <!-- Full Milvanta product-category navigation -->
         <nav class="header-category-strip" aria-label="Products and information">
           <div class="category-strip-track">
-            <a href="#products" class="strip-link active" data-category-nav="All"><span class="strip-icon">🛍️</span><span>All Products</span></a>
-            <a href="#products" class="strip-link" data-category-nav="Fresh Milk"><span class="strip-icon">🥛</span><span>Fresh Milk</span></a>
-            <a href="#products" class="strip-link" data-category-nav="Dairy Products"><span>Dairy Products</span></a>
-            <a href="#products" class="strip-link" data-category-nav="Baking Essentials"><span>Baking Essentials</span></a>
-            <a href="#products" class="strip-link" data-category-nav="Healthy Living"><span>Healthy Living</span></a>
-            <a href="#products" class="strip-link" data-category-nav="Indian Pickles"><span>Indian Pickles</span></a>
+            <a href="#products" class="strip-link" data-category-nav="All"><span class="strip-icon">✦</span><span>All Products</span></a>
+            <a href="#products" class="strip-link active" data-category-nav="Fresh Milk"><span class="strip-icon">🥛</span><span>Pure Fresh Milk</span></a>
+            <a href="#products" class="strip-link" data-category-nav="Dairy Products"><span class="strip-icon">🧈</span><span>Dairy Products</span></a>
+            <a href="#products" class="strip-link" data-category-nav="Baking Essentials"><span class="strip-icon">🍰</span><span>Baking Essentials</span></a>
+            <a href="#products" class="strip-link" data-category-nav="Healthy Living"><span class="strip-icon">🍪</span><span>Healthy Living</span></a>
+            <a href="#products" class="strip-link" data-category-nav="Indian Pickles"><span class="strip-icon">🏺</span><span>Indian Pickles</span></a>
             <span class="strip-divider" aria-hidden="true"></span>
             <a href="#why-milvanta" class="strip-link strip-link-secondary"><span>Why Milvanta</span></a>
             <a href="#contact" class="strip-link strip-link-secondary"><span>Support &amp; Delivery</span></a>
@@ -129,17 +132,38 @@
           <div class="section-header">
             <div>
               <p class="eyebrow" id="sectionEyebrow">THE MILVANTA COLLECTION</p>
-              <h2 id="sectionTitle">Our Complete Collection</h2>
-              <p class="section-subtitle" id="sectionSubtitle">Farm-fresh dairy, nourishing wholesome bakes, and authentic heritage pickles.</p>
+              <h2 id="sectionTitle">Pure Fresh Milk</h2>
+              <p class="section-subtitle" id="sectionSubtitle">100% pure whole milk chilled under 4°C and delivered fresh every morning before 7:00 AM.</p>
             </div>
           </div>
 
           <div class="category-row" id="categoryRow" aria-label="Filter by product category"></div>
-          <div class="milk-showcase-container" id="carouselWrapper">
-            <div id="productCarousel" class="milk-showcase-grid" aria-live="polite">
+
+          <!-- E-Commerce Filter & Sort Controls -->
+          <div class="catalog-controls">
+            <button class="diet-filter-btn active" type="button" data-diet="all">All</button>
+            <button class="diet-filter-btn" type="button" data-diet="veg">🟢 Veg Only</button>
+            <button class="diet-filter-btn" type="button" data-diet="non-veg">🔴 Non-Veg</button>
+            <select class="sort-select" id="sortSelect" aria-label="Sort products">
+              <option value="featured">Featured</option>
+              <option value="price-asc">Price: Low to High</option>
+              <option value="price-desc">Price: High to Low</option>
+            </select>
+            <button class="view-all" id="viewAllBtn" type="button">View All <span aria-hidden="true">→</span></button>
+          </div>
+
+          <div class="product-carousel-wrapper" id="carouselWrapper">
+            <button class="arrow-button prev" id="prevBtn" type="button" aria-label="Previous product">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            </button>
+            <div id="productCarousel" class="product-carousel" aria-live="polite">
               <!-- Dynamically populated by script.js with all active catalog items -->
             </div>
+            <button class="arrow-button next" id="nextBtn" type="button" aria-label="Next product">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
           </div>
+          <div class="carousel-dots" id="carouselDots" aria-label="Choose featured product"></div>
         </section>
 
         <!-- Hero Section (Positioned between Featured Products and Why Milvanta) -->
@@ -222,7 +246,7 @@
           </article>
           <article class="info-block" id="contact">
             <h3>Customer Care &amp; Support</h3>
-            <p>Need help with your subscription, delivery timings, or special dietary requirements? Email <strong>projects@milvanta.in</strong> or call/WhatsApp us at <strong>+91 9052222256</strong> (Hyderabad, India · 6 AM – 9 PM daily).</p>
+            <p>Need help with your subscription, delivery timings, or special dietary requirements? Email <strong>projects@milvanta.in</strong> or call/WhatsApp us at <strong>+91 86955 56677</strong> (Hyderabad, India · 6 AM – 9 PM daily).</p>
           </article>
         </section>
       </main>
@@ -242,7 +266,7 @@
             <h4>Customer Support</h4>
             <ul>
               <li><a href="#contact">Help Center &amp; FAQs</a></li>
-              <li><a href="https://wa.me/919052222256" target="_blank" rel="noopener noreferrer">WhatsApp Support</a></li>
+              <li><a href="https://wa.me/918695556677" target="_blank" rel="noopener noreferrer">WhatsApp Support</a></li>
               <li><a href="#contact">Bulk &amp; Festive Orders</a></li>
               <li><a href="#contact">Partner With Us</a></li>
             </ul>
@@ -267,7 +291,7 @@
               </li>
               <li>
                 <span class="contact-icon" aria-hidden="true">📞</span>
-                <a href="tel:+919052222256">+91 9052222256</a>
+                <a href="tel:+918695556677">+91 86955 56677</a>
               </li>
               <li>
                 <span class="contact-icon" aria-hidden="true">✉️</span>
@@ -347,7 +371,7 @@
 
       <div class="mobile-nav-footer">
         <p>📍 Morning Delivery: <strong>6:00 AM – 7:00 AM</strong></p>
-        <p>📞 WhatsApp: <strong><a href="https://wa.me/919052222256" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: underline;">+91 9052222256</a></strong></p>
+        <p>📞 WhatsApp: <strong><a href="https://wa.me/918695556677" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: underline;">+91 86955 56677</a></strong></p>
       </div>
     </nav>
 
@@ -982,7 +1006,7 @@
     </div>
 
     <!-- Sticky Floating WhatsApp Widget (Bottom-Right Corner) -->
-    <a href="https://wa.me/919052222256" target="_blank" rel="noopener noreferrer" class="whatsapp-sticky-widget" aria-label="Chat with Milvanta on WhatsApp" title="Chat on WhatsApp">
+    <a href="https://wa.me/918695556677" target="_blank" rel="noopener noreferrer" class="whatsapp-sticky-widget" aria-label="Chat with Milvanta on WhatsApp" title="Chat on WhatsApp">
       <div class="whatsapp-sticky-bubble">
         <svg class="whatsapp-sticky-svg" width="34" height="34" viewBox="0 0 24 24" fill="#ffffff" aria-hidden="true">
           <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.816 9.816 0 0 0 12.04 2m.01 1.67c2.2 0 4.26.86 5.82 2.42a8.225 8.225 0 0 1 2.41 5.83c0 4.54-3.7 8.24-8.24 8.24-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.196 8.196 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24m4.52 11.66c-.25-.13-1.47-.72-1.7-.81-.23-.08-.39-.13-.56.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.13-1.06-.39-2.02-1.24-.75-.67-1.26-1.5-1.41-1.75-.15-.25-.02-.39.11-.51.11-.11.25-.29.37-.44.13-.15.17-.25.25-.42.08-.17.04-.31-.02-.44-.06-.13-.56-1.34-.76-1.84-.2-.48-.4-.42-.56-.43h-.48c-.17 0-.44.06-.67.31-.23.25-.87.85-.87 2.07s.89 2.4 1.01 2.57c.13.17 1.76 2.68 4.26 3.76.6.26 1.06.41 1.42.53.6.19 1.15.16 1.58.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.07.15-1.18-.06-.11-.22-.17-.47-.3z"/>
@@ -991,8 +1015,8 @@
       <span class="whatsapp-sticky-tooltip">Chat with us</span>
     </a>
 
-    <script src="js/config.js?v=20261019-1"></script>
-    <script src="js/delivery.js?v=20261015-1"></script>
-    <script src="js/script.js?v=20261204-fullcatalog"></script>
+    <script src="js/config.js?v=20261019-1" defer></script>
+    <script src="js/delivery.js?v=20261015-1" defer></script>
+    <script src="js/script.js?v=20261210-perf2" defer></script>
   </body>
 </html>

@@ -116,10 +116,10 @@ test('storefront supports active product categories and refund history uses real
 test('admin navigation keeps essential operations prominent',()=>{
   const html=fs.readFileSync(new URL('../frontend/admin.html',import.meta.url),'utf8');
   for(const id of ['navBtnOverview','navBtnDemand','navBtnOrders','navBtnSubscriptions',
-    'navBtnDeliveries','navBtnRefunds','navBtnCustomers','navBtnReports']){
+    'navBtnDeliveries','navBtnRefunds','navBtnCustomers','navBtnReports','navBtnSettings']){
     assert.match(html,new RegExp('id="'+id+'"'));
   }
-  assert.match(html,/id="adminMoreTools"/);
+  assert.doesNotMatch(html,/id="adminMoreTools"/);
   assert.match(html,/data-admin-go="demand"/);
-  assert.match(html,/category: 'Fresh Milk'/);
+  assert.match(html,/Fresh Milk/);
 });

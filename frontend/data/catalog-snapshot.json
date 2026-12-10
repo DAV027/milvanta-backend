@@ -1,0 +1,206 @@
+{
+  "snapshotVersion": 1,
+  "generatedAt": "2026-12-10T06:47:20.190Z",
+  "maxAgeMs": 86400000,
+  "source": "https://milvanta-backend.onrender.com/api/v1/products",
+  "products": [
+    {
+      "id": "1",
+      "name": "Cow Milk",
+      "description": "100% pure, farm-fresh whole cow milk. Milked fresh every morning, gently chilled and delivered straight from farm to family.",
+      "category": "Fresh Milk",
+      "price_paise": 6000,
+      "selling_unit": "500 ml",
+      "image_url": "assets/milvanta-cow-milk.jpg"
+    },
+    {
+      "id": "2",
+      "name": "Buffalo Milk",
+      "description": "Rich, thick and creamy pure buffalo milk with natural thick malai. Perfect for thick curd, rich morning chai, and traditional homemade sweets.",
+      "category": "Fresh Milk",
+      "price_paise": 7000,
+      "selling_unit": "500 ml",
+      "image_url": "assets/milvanta-buffalo-milk.jpg"
+    },
+    {
+      "id": "3",
+      "name": "Paneer",
+      "description": "Soft, melt-in-mouth cottage cheese pressed fresh every morning using pure whole milk and lemon curdling. Absolutely zero preservatives or starch.",
+      "category": "Dairy Products",
+      "price_paise": 40000,
+      "selling_unit": "500 g pack",
+      "image_url": "assets/milvanta-paneer.jpg"
+    },
+    {
+      "id": "4",
+      "name": "Pot Curd",
+      "description": "Thick, creamy set dahi prepared naturally in traditional earthen pots from pure whole milk with live cultures. Naturally sweet, probiotic-rich and velvety.",
+      "category": "Dairy Products",
+      "price_paise": 4900,
+      "selling_unit": "200 g pot",
+      "image_url": "assets/milvanta-curd.jpg"
+    },
+    {
+      "id": "5",
+      "name": "Pure Cow Ghee",
+      "description": "Traditional Vedic bilona churned curd ghee made from pure A2 cow milk cream in earthen pots. Golden, granular texture with an intensely aromatic aroma.",
+      "category": "Dairy Products",
+      "price_paise": 150000,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/milvanta-cow-ghee.jpg"
+    },
+    {
+      "id": "28",
+      "name": "Pure Buffalo Ghee",
+      "description": "Authentic slow-simmered pure buffalo ghee with luscious, thick ivory-white grains and authentic aroma. High natural milk fats, perfect for traditional Indian cooking and sweets.",
+      "category": "Dairy Products",
+      "price_paise": 110000,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/milvanta-buffalo-ghee.jpg"
+    },
+    {
+      "id": "6",
+      "name": "Walnut Raagi Brownie",
+      "description": "Height 1 inch, 3×3 inch piece. Made with alkaline-free cocoa sourced directly from Godavari fields, organic whole wheat flour (carrying 9 g protein in 200 g of flour), and low-glycemic brown sugar, topped with walnut slices.",
+      "category": "Baking Essentials",
+      "price_paise": 29900,
+      "selling_unit": "1 Piece (3×3 in)",
+      "image_url": "assets/walnut-raagi-brownie.jpg"
+    },
+    {
+      "id": "7",
+      "name": "Butter Cake with Couverture Chocolate Chips",
+      "description": "Made with organic whole wheat, butter, and rich couverture chocolate chips. 250 grams artisan loaf with pure farm butter.",
+      "category": "Baking Essentials",
+      "price_paise": 35000,
+      "selling_unit": "250 g cake",
+      "image_url": "assets/butter-cake.jpg"
+    },
+    {
+      "id": "8",
+      "name": "Kowa Cake",
+      "description": "Height 1 inch with 3×3 inch piece. Made with fresh Kowa, organic whole wheat, butter, low-glycemic brown sugar, and fragrant elaichi, topped with almond flakes.",
+      "category": "Baking Essentials",
+      "price_paise": 15000,
+      "selling_unit": "1 Piece (3×3 in)",
+      "image_url": "assets/kowa-cake.jpg"
+    },
+    {
+      "id": "9",
+      "name": "Raagi Cookies",
+      "description": "Healthy option from kids to adults. Made with pure A2 Belona ghee, organic Raagi, whole wheat flour, and organic jaggery, topped with 5 types of nuts and seeds (pumpkin seeds, cashew, almonds, sunflower, melon seeds). 250 grams tin containing 17 cookies in complete box.",
+      "category": "Healthy Living",
+      "price_paise": 55000,
+      "selling_unit": "250 g tin (17 cookies)",
+      "image_url": "assets/raagi-cookies.jpg"
+    },
+    {
+      "id": "15",
+      "name": "Muesli",
+      "description": "Made with premium rolled oats, 5 types of nuts, seeds, and dry fruits (almonds, pumpkin seeds, flax seeds, melon seeds, raisins, cranberries, watermelon seeds, sunflower seeds), pure coconut oil, and organic jaggery or honey. 250 grams.",
+      "category": "Healthy Living",
+      "price_paise": 45000,
+      "selling_unit": "250 g",
+      "image_url": "assets/muesli.jpg"
+    },
+    {
+      "id": "11",
+      "name": "Avakaya Mango Pickle",
+      "description": "The crown jewel of South Indian relishes: crisp green raw mango chunks cured with pungent mustard powder, fiery chillies, and cold-pressed oil.",
+      "category": "Indian Pickles",
+      "price_paise": 44900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/avakaya-mango-pickle.jpg"
+    },
+    {
+      "id": "16",
+      "name": "Traditional Tomato Pickle",
+      "description": "Classic tangy and spiced sun-cured tomato pickle seasoned with mustard seeds, fenugreek, garlic, and cold-pressed sesame oil.",
+      "category": "Indian Pickles",
+      "price_paise": 47900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/tomato-pickle.jpg"
+    },
+    {
+      "id": "17",
+      "name": "Andhra Gongura Pickle",
+      "description": "The legendary tangy and fiery sorrel leaf relish of Andhra. Slow cooked with whole red chillies, garlic, and fragrant spices in wood-pressed oil.",
+      "category": "Indian Pickles",
+      "price_paise": 49900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/gongura-pickle.jpg"
+    },
+    {
+      "id": "18",
+      "name": "Usirikaya Pickle (Amla)",
+      "description": "Whole Indian gooseberries packed with natural Vitamin C, slow-cured in aromatic roasted spices and cold-pressed gingelly oil.",
+      "category": "Indian Pickles",
+      "price_paise": 49900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/usirikaya-pickle.jpg"
+    },
+    {
+      "id": "19",
+      "name": "Pandu Mirchi Pickle",
+      "description": "Vibrant and fiery ripe red pepper pickle hand-pounded with sour tamarind and toasted cumin-fenugreek powder.",
+      "category": "Indian Pickles",
+      "price_paise": 48900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/pandu-mirchi-pickle.jpg"
+    },
+    {
+      "id": "21",
+      "name": "Chicken Pickle (Boneless)",
+      "description": "Tender succulent boneless chicken chunks marinated in aromatic spices, fried to perfection, and pickled in cold-pressed oil with curry leaves and garlic.",
+      "category": "Indian Pickles",
+      "price_paise": 84900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/chicken-pickle-boneless.jpg"
+    },
+    {
+      "id": "23",
+      "name": "Mutton Pickle (Boneless)",
+      "description": "Succulent boneless mutton chunks slow-cured in traditional cold-pressed oil, ginger-garlic paste, and aromatic spices.",
+      "category": "Indian Pickles",
+      "price_paise": 114900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/mutton-pickle-boneless.jpg"
+    },
+    {
+      "id": "24",
+      "name": "Prawns Pickle",
+      "description": "Juicy coastal prawns slow-cured with ground mustard, fenugreek, and cold-pressed gingelly oil.",
+      "category": "Indian Pickles",
+      "price_paise": 104900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/prawns-pickle.jpg"
+    },
+    {
+      "id": "25",
+      "name": "Fish Pickle (Boneless)",
+      "description": "Delicate boneless fish fillets slow-cured in wood-pressed sesame oil, fresh ginger, garlic, and curry leaves.",
+      "category": "Indian Pickles",
+      "price_paise": 104900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/fish-pickle-boneless.jpg"
+    },
+    {
+      "id": "26",
+      "name": "Gongura Chicken (Boneless)",
+      "description": "Signature Andhra sorrel leaves slow-cooked with tender boneless chicken chunks and byadagi chillies.",
+      "category": "Indian Pickles",
+      "price_paise": 114900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/gongura-chicken-pickle.jpg"
+    },
+    {
+      "id": "27",
+      "name": "Gongura Mutton (Boneless)",
+      "description": "Tangy wild gongura leaves paired with tender boneless mutton cuts and fragrant wood-pressed oil.",
+      "category": "Indian Pickles",
+      "price_paise": 119900,
+      "selling_unit": "500 g jar",
+      "image_url": "assets/gongura-mutton-pickle.jpg"
+    }
+  ]
+}

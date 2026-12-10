@@ -35,8 +35,8 @@ const items = [
   { id: 507, name: 'Pot Curd', category: 'Dairy Products', price_paise: 4900, selling_unit: '200 g pot', image_url: 'assets/curd-live.jpg', stock_quantity: 0 }
 ];
 
-function harness({ offline = false, capacityOk = true, savedCart = [] } = {}) {
-  const state = { offline, capacityOk };
+function harness({ offline = false, capacityOk = true, savedCart = [], catalogFailures = [], capacityGate = null } = {}) {
+  const state = { offline, capacityOk, catalogFailures: [...catalogFailures], catalogCalls: 0 };
   const storage = new Map([['milvanta-cart', JSON.stringify(savedCart)]]);
   const localStorage = {
     getItem: key => storage.get(key) || null,
@@ -66,13 +66,19 @@ function harness({ offline = false, capacityOk = true, savedCart = [] } = {}) {
     localStorage,
     sessionStorage: localStorage,
     fetch: async url => {
-      if (state.offline) throw new Error('Failed to fetch');
       const path = String(url);
       if (path.endsWith('/api/v1/products')) {
+        state.catalogCalls++;
+        if (state.offline) throw new Error('Failed to fetch');
+        const failure = state.catalogFailures.shift();
+        if (failure === 'network') throw new Error('Failed to fetch');
+        if (failure === 'html') return {ok:true,status:200,json:async()=>{throw new SyntaxError('HTML startup page');}};
+        if (failure) return {ok:false,status:failure,json:async()=>({})};
         return { ok: true, status: 200, json: async () => ({ products: items }) };
       }
       if (path.includes('/api/v1/milk-capacity/available')) {
-        if (!state.capacityOk) throw new Error('Failed to fetch');
+        if (capacityGate) await capacityGate;
+        if (state.offline || !state.capacityOk) throw new Error('Failed to fetch');
         return {
           ok: true,
           status: 200,
@@ -87,7 +93,7 @@ function harness({ offline = false, capacityOk = true, savedCart = [] } = {}) {
     },
     AbortController,
     console: { log() {}, warn() {}, error() {} },
-    setTimeout, clearTimeout,
+    setTimeout: (fn, ms) => setTimeout(fn, [1000,3000].includes(ms) ? 0 : ms), clearTimeout,
     URLSearchParams
   });
 
@@ -121,12 +127,53 @@ describe('active-catalog storefront contract', () => {
     assert.equal(h.navigation.find(x => x.dataset.categoryNav === 'Indian Pickles').hidden, true);
     assert.equal(h.navigation.find(x => x.dataset.categoryNav === 'Dairy Products').hidden, false);
 
+    const defaultCards = h.elements.get('#productCarousel').children;
+    assert.equal(defaultCards.length, 1, 'Default view shows Pure Fresh Milk');
+    assert.match(defaultCards[0].innerHTML, /Daily Subscription/);
+
+    vm.runInContext("state.selectedCategory = 'All'; state.viewMode = 'grid'; renderCatalog();", h.context);
     const cards = h.elements.get('#productCarousel').children;
     assert.equal(cards.length, 3);
-    assert.match(cards[1].innerHTML, /View Details/);
+    assert.match(cards[1].innerHTML, /card-round-cart-btn/);
     assert.match(cards[1].innerHTML, /assets\/paneer-live\.jpg/);
     assert.match(cards[2].innerHTML, /Out of Stock/);
     assert.match(cards[0].innerHTML, /Daily Subscription/);
+  });
+
+  it('recovers from cold-start network and non-JSON failures without a page reload', async () => {
+    const h = harness({catalogFailures:['network','html']});
+    await h.load();
+    assert.equal(h.state.catalogCalls,3);
+    assert.equal(vm.runInContext('state.catalogConnected',h.context),true);
+    assert.equal(h.context.window.products.length,3);
+  });
+
+  it('recovers from transient 503 and coalesces duplicate catalog loads', async () => {
+    const h = harness({catalogFailures:[503]});
+    await Promise.all([h.load(),h.load(),h.load()]);
+    assert.equal(h.state.catalogCalls,2);
+    assert.equal(h.context.window.products.length,3);
+  });
+
+  it('does not retry permanent HTTP errors and allows a manual retry', async () => {
+    const h = harness({catalogFailures:[403]});
+    await h.load();
+    assert.equal(h.state.catalogCalls,1);
+    assert.match(h.elements.get('#productCarousel').innerHTML,/data-retry-catalog/);
+    await h.load();
+    assert.equal(h.context.window.products.length,3);
+  });
+
+  it('renders published products before optional capacity completes', async () => {
+    let release;
+    const h = harness({capacityGate:new Promise(resolve=>{release=resolve;})});
+    const loading = h.load();
+    await new Promise(resolve=>setImmediate(resolve));
+    try {
+      assert.equal(h.context.window.products.length,3);
+      assert.equal(vm.runInContext('state.catalogConnected',h.context),true);
+      assert.equal(h.elements.get('#productCarousel').children.length,1);
+    } finally { release(); await loading; }
   });
 
   it('preserves the cart across an API outage, and prevents offline orders', async () => {
@@ -143,6 +190,8 @@ describe('active-catalog storefront contract', () => {
     assert.equal(vm.runInContext('state.cart.length', h.context), 1);
     assert.equal(h.elements.get('#productCarousel').children.length, 0);
     assert.match(h.elements.get('#productCarousel').innerHTML, /Products temporarily unavailable/);
+    assert.match(h.elements.get('#productCarousel').innerHTML, /data-retry-catalog/);
+    assert.equal(h.state.catalogCalls,4,'Initial success plus three bounded outage attempts');
   });
 
   it('keeps milk cards visible without sold-out badges when capacity endpoint is unavailable while blocking Buy Once checkout', async () => {
@@ -152,11 +201,12 @@ describe('active-catalog storefront contract', () => {
     const paneer = h.context.window.products.find(p => p.id === 506);
     assert.equal(milk.isAvailable, false);
     assert.equal(paneer.isAvailable, undefined);
+    vm.runInContext("state.selectedCategory = 'All'; state.viewMode = 'grid'; renderCatalog();", h.context);
     const cards = h.elements.get('#productCarousel').children;
     assert.doesNotMatch(cards[0].innerHTML, /Capacity Full for Tomorrow|Sold Out for Tomorrow/);
     assert.match(cards[0].innerHTML, /Buy Once/);
     assert.match(cards[0].innerHTML, /Daily Subscription/);
-    assert.match(cards[1].innerHTML, /View Details/);
+    assert.match(cards[1].innerHTML, /card-round-cart-btn/);
     // Attempting Buy Once addToCart for milk when capacity API is unavailable must fail closed, while non-milk succeeds
     h.context.window.addToCart(101, 1);
     assert.equal(h.context.window.state.cart.length, 0);

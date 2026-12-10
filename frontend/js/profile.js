@@ -3628,7 +3628,7 @@ function formatIstDateTime(isoStr) {
               <div style="font-size: 11px; color: #475569; margin-top: 6px;">
                 Milvanta · FSSAI Lic No: 23626448000158<br>
                 Hafeezpet Cold-Chain Hub, Hyderabad - 500049, Telangana<br>
-                Email: projects@milvanta.in | WhatsApp: +91 9052222256
+                Email: projects@milvanta.in | WhatsApp: +91 86955 56677
               </div>
             </div>
             <div class="invoice-badge">

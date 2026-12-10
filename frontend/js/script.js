@@ -483,9 +483,11 @@ function setAuthToken(token) {
 
 // App State
 const state = {
-  selectedCategory: 'All',
+  selectedCategory: 'Fresh Milk',
   catalogLoading: true,
-  viewMode: 'grid',
+  catalogRetrying: false,
+  catalogPreview: false,
+  viewMode: 'carousel',
   dietaryFilter: 'all',
   sortBy: 'featured',
   searchTerm: '',
@@ -948,10 +950,20 @@ function updateModalAddToCartBtn() {
   const p = findProductById(state.activeProductId);
   if (!p) return;
 
+  const stockBadge = $('#modalStock');
+  if (!state.catalogConnected) {
+    addBtn.disabled = true;
+    const isChecking = state.catalogLoading || state.catalogPreview;
+    addBtn.innerHTML = `<span>${isChecking ? 'Verifying live prices…' : 'Availability Unavailable'}</span>`;
+    if (stockBadge) {
+      stockBadge.innerHTML = `<span class="stock-dot ${isChecking ? '' : 'out'}">●</span> <span id="modalStockText">${isChecking ? 'Checking Availability' : 'Availability Unavailable'}</span>`;
+    }
+    return;
+  }
+
   if (isFreshMilkProduct(p)) {
     if (state.purchaseMode === 'subscription') {
       addBtn.disabled = false;
-      const stockBadge = $('#modalStock');
       if (stockBadge) {
         stockBadge.innerHTML = '<span class="stock-dot">●</span> <span id="modalStockText">Daily Subscription Eligible · Morning 6–7 AM</span>';
       }
@@ -962,10 +974,15 @@ function updateModalAddToCartBtn() {
     return;
   }
 
-  const stock = p?.stockQuantity !== undefined ? p.stockQuantity : 0;
-  if (!state.catalogConnected || stock <= 0) {
+  const avail = getAvailabilityState(p);
+  if (avail === 'checking') {
     addBtn.disabled = true;
-    addBtn.innerHTML = '<span>Out of stock</span>';
+    addBtn.innerHTML = '<span>Checking Availability…</span>';
+    return;
+  }
+  if (avail !== 'available') {
+    addBtn.disabled = true;
+    addBtn.innerHTML = `<span>${avail === 'out_of_stock' ? 'Out of stock' : 'Availability Unavailable'}</span>`;
     return;
   }
   addBtn.disabled = false;
@@ -1253,9 +1270,214 @@ function clearCustomerSessionImmediately() {
 }
 
 // Live Catalog Loader
-async function loadCatalog() {
+// Public read-only catalog: cold starts must not log out customers or retry mutations.
+const HARD_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const LIVE_SNAPSHOT_STORAGE_KEY = 'milvanta-catalog-snapshot-v1';
+const AVAILABLE_WEBP_ASSETS = new Set([
+  'assets/MILVANTA_ONLY_TM.jpg.webp',
+  'assets/WhatsApp Image 2026-10-14 at 10.16.35 PM.webp',
+  'assets/avakaya-mango-pickle.webp',
+  'assets/butter-cake.webp',
+  'assets/chicken-pickle-boneless.webp',
+  'assets/fish-pickle-boneless.webp',
+  'assets/gongura-chicken-pickle.webp',
+  'assets/gongura-mutton-pickle.webp',
+  'assets/gongura-pickle.webp',
+  'assets/kowa-cake.webp',
+  'assets/malai-paneer.webp',
+  'assets/milvanta-buffalo-ghee.webp',
+  'assets/milvanta-buffalo-milk.webp',
+  'assets/milvanta-cow-ghee.webp',
+  'assets/milvanta-cow-milk.webp',
+  'assets/milvanta-curd.webp',
+  'assets/milvanta-dairy-showcase.webp',
+  'assets/milvanta-ghee-paneer.webp',
+  'assets/milvanta-ghee.webp',
+  'assets/milvanta-meat-pickles-menu.webp',
+  'assets/milvanta-paneer.webp',
+  'assets/muesli.webp',
+  'assets/mutton-pickle-boneless.webp',
+  'assets/non-vegetarian-pickles-menu.webp',
+  'assets/pandu-mirchi-pickle.webp',
+  'assets/prawns-pickle.webp',
+  'assets/raagi-cookies.webp',
+  'assets/tomato-pickle.webp',
+  'assets/usirikaya-pickle.webp',
+  'assets/vegetarian-pickles-menu.webp',
+  'assets/walnut-raagi-brownie.webp'
+]);
+
+function getAvailabilityState(p) {
+  if (!state.catalogConnected) {
+    return (state.catalogLoading || state.catalogPreview) ? 'checking' : 'unavailable';
+  }
+  if (isFreshMilkProduct(p)) return 'available';
+  if (p.stockQuantity === null || p.stockQuantity === undefined) return 'checking';
+  const num = Number(p.stockQuantity);
+  if (!Number.isFinite(num)) return 'checking';
+  return num <= 0 ? 'out_of_stock' : 'available';
+}
+
+function renderProductPicture(p, index) {
+  const imgSrc = String(p.image || 'assets/milvanta-cow-milk.jpg');
+  const isAboveFold = index < 2;
+  const imgAttrs = `alt="${escapeHtml(p.name)}" width="400" height="300" decoding="async" loading="${isAboveFold ? 'eager' : 'lazy'}" fetchpriority="${isAboveFold ? 'high' : 'auto'}"${p.imagePosition ? ` style="object-position: ${p.imagePosition};"` : ''}`;
+  if (imgSrc.startsWith('assets/') && /\.(jpe?g|png)$/i.test(imgSrc)) {
+    const webpSrc = imgSrc.replace(/\.(jpe?g|png)$/i, '.webp');
+    if (AVAILABLE_WEBP_ASSETS.has(webpSrc)) {
+      return `<picture><source type="image/webp" srcset="${escapeHtml(webpSrc)}"><img src="${escapeHtml(imgSrc)}" ${imgAttrs}></picture>`;
+    }
+  }
+  return `<img src="${escapeHtml(imgSrc)}" ${imgAttrs}>`;
+}
+
+function mapPublishedProducts(rawList, isSnapshot = false) {
+  return rawList.map((product) => {
+    const id = Number(product.id);
+    const pricePaise = Number(product.price_paise);
+    const stockQuantity = Number(product.stock_quantity);
+    const pName = String(product.name || '').trim().toLowerCase();
+    const existing = richProductCatalog.find((item) => {
+      const iName = item.name.toLowerCase();
+      return iName === pName || iName.includes(pName) || pName.includes(iName);
+    }) || {};
+
+    return {
+      ...existing,
+      id,
+      name: product.name,
+      shortName: existing.shortName || product.name,
+      category: product.category || existing.category || 'Fresh Milk',
+      price: pricePaise ? pricePaise / 100 : existing.price,
+      size: product.selling_unit || existing.size,
+      quantity: product.selling_unit || existing.quantity,
+      description: product.description || existing.description || '',
+      ingredients: existing.ingredients || [],
+      image: product.image_url || existing.image || 'assets/milvanta-cow-milk.jpg',
+      // Never treat snapshot stock as authoritative.
+      stockQuantity: isSnapshot ? null : (Number.isFinite(stockQuantity) ? Math.max(0, stockQuantity) : 0),
+      variants: existing.variants || null,
+      isVeg: existing.isVeg !== undefined ? existing.isVeg : true,
+      rating: existing.rating || 4.8,
+      reviewsCount: existing.reviewsCount || 80,
+      badge: (product.category === 'Fresh Milk' || pName.includes('milk')) ? 'Subscription Available' : (existing.badge || 'Artisanal'),
+      details: existing.details || ''
+    };
+  });
+}
+
+function isSnapshotFresh(snap) {
+  if (!snap || !Array.isArray(snap.products) || !snap.products.length) return false;
+  const tsRaw = snap.verifiedAt || snap.generatedAt;
+  if (!tsRaw) return false;
+  const generatedTs = Date.parse(tsRaw);
+  const declaredMax = Number.isFinite(Number(snap.maxAgeMs)) && Number(snap.maxAgeMs) > 0
+    ? Number(snap.maxAgeMs)
+    : HARD_SNAPSHOT_MAX_AGE_MS;
+  // Enforce hard maximum snapshot age regardless of maxAgeMs supplied by the file.
+  const effectiveMaxAge = Math.min(declaredMax, HARD_SNAPSHOT_MAX_AGE_MS);
+  const age = Date.now() - generatedTs;
+  return Number.isFinite(generatedTs) && age >= 0 && age <= effectiveMaxAge;
+}
+
+function saveLiveCatalogSnapshot(rawProducts) {
+  try {
+    if (!Array.isArray(rawProducts) || !rawProducts.length) return;
+    const sanitized = rawProducts.map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description || '',
+      category: p.category,
+      price_paise: Number(p.price_paise),
+      selling_unit: p.selling_unit,
+      image_url: p.image_url
+    }));
+    localStorage.setItem(LIVE_SNAPSHOT_STORAGE_KEY, JSON.stringify({
+      snapshotVersion: 1,
+      verifiedAt: new Date().toISOString(),
+      maxAgeMs: HARD_SNAPSHOT_MAX_AGE_MS,
+      products: sanitized
+    }));
+  } catch {}
+}
+
+async function fetchCatalogSnapshot() {
+  let localSnap = null;
+  try {
+    const cached = localStorage.getItem(LIVE_SNAPSHOT_STORAGE_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (isSnapshotFresh(parsed)) localSnap = parsed;
+      else localStorage.removeItem(LIVE_SNAPSHOT_STORAGE_KEY);
+    }
+  } catch {}
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch('data/catalog-snapshot.json', {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'default',
+      signal: controller.signal
+    });
+    if (response.ok) {
+      const staticSnap = await response.json();
+      if (isSnapshotFresh(staticSnap)) {
+        if (!localSnap || Date.parse(staticSnap.generatedAt) > Date.parse(localSnap.verifiedAt)) {
+          return staticSnap.products;
+        }
+      }
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+  return localSnap ? localSnap.products : null;
+}
+
+let catalogFlight = null;
+async function fetchPublishedCatalog() {
+  const timeouts = [15000, 30000, 35000];
+  for (let attempt = 0; attempt < timeouts.length; attempt++) {
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), timeouts[attempt]);
+    try {
+      const response = await fetch(`${API_URL}/api/v1/products`, {
+        method: 'GET', credentials: 'omit', cache: 'no-store', signal: controller.signal
+      });
+      if (!response.ok) {
+        const error = new Error('Catalog request failed (' + response.status + ')');
+        error.noRetry = response.status >= 400 && response.status < 500 &&
+          ![408, 425, 429].includes(response.status);
+        throw error;
+      }
+      const data = await response.json();
+      if (!Array.isArray(data.products)) throw new Error('Invalid live catalog');
+      return data;
+    } catch (error) {
+      if (error.noRetry || attempt === timeouts.length - 1) throw error;
+      state.catalogRetrying = true;
+      renderCatalog();
+    } finally {
+      clearTimeout(deadline);
+    }
+    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1000 : 3000));
+  }
+}
+
+function loadCatalog() {
+  if (catalogFlight) return catalogFlight;
+  catalogFlight = loadCatalogOnce().finally(() => { catalogFlight = null; });
+  return catalogFlight;
+}
+
+async function loadCatalogOnce() {
   state.catalogLoading = true;
+  state.catalogRetrying = false;
   state.catalogConnected = false;
+  state.catalogPreview = false;
+  renderCatalog();
   if (!API_URL) {
     state.catalogLoading = false;
     products = [];
@@ -1265,43 +1487,30 @@ async function loadCatalog() {
     renderCart();
     return;
   }
-  try {
-    const data = await apiRequest('/api/v1/products');
-    if (!Array.isArray(data.products)) throw new Error('Invalid live catalog');
-    
-    // Merge live DB products with rich client metadata (excluding any bone-in pickles)
-    const liveProducts = data.products
-      .map((product) => {
-        const id = Number(product.id);
-        const pricePaise = Number(product.price_paise);
-        const stockQuantity = Number(product.stock_quantity);
-        const pName = String(product.name || '').trim().toLowerCase();
-        const existing = richProductCatalog.find((item) => {
-          const iName = item.name.toLowerCase();
-          return iName === pName || iName.includes(pName) || pName.includes(iName);
-        }) || {};
-      
-      return {
-        ...existing,
-        id,
-        name: product.name,
-        shortName: existing.shortName || product.name,
-        category: product.category || existing.category || 'Fresh Milk',
-        price: pricePaise ? pricePaise / 100 : existing.price,
-        size: product.selling_unit || existing.size,
-        quantity: product.selling_unit || existing.quantity,
-        description: product.description || existing.description || '',
-        ingredients: existing.ingredients || [],
-        image: product.image_url || existing.image || 'assets/milvanta-cow-milk.jpg',
-        stockQuantity: Number.isFinite(stockQuantity) ? Math.max(0, stockQuantity) : 0,
-        variants: existing.variants || null,
-        isVeg: existing.isVeg !== undefined ? existing.isVeg : true,
-        rating: existing.rating || 4.8,
-        reviewsCount: existing.reviewsCount || 80,
-        badge: (product.category === 'Fresh Milk' || pName.includes('milk')) ? 'Subscription Available' : (existing.badge || 'Artisanal'),
-        details: existing.details || ''
-      };
+
+  // Serve Cloudflare-hosted public snapshot immediately for browsing while live API wakes/verifies.
+  if (!products.length) {
+    fetchCatalogSnapshot().then((snapProducts) => {
+      if (!snapProducts || state.catalogConnected || !state.catalogLoading) return;
+      const previewList = mapPublishedProducts(snapProducts, true);
+      previewList.forEach((p) => {
+        if (isFreshMilkProduct(p)) {
+          p.isAvailable = false;
+          p.isConfirmed = false;
+          p.remainingLitres = 0;
+        }
+      });
+      products = previewList;
+      window.products = products;
+      state.catalogPreview = true;
+      renderCategories();
+      renderCatalog();
     });
+  }
+
+  try {
+    const data = await fetchPublishedCatalog();
+    const liveProducts = mapPublishedProducts(data.products, false);
 
     // Milk requires confirmed daily capacity; other products are stock-based.
     liveProducts.forEach((p) => {
@@ -1311,6 +1520,31 @@ async function loadCatalog() {
         p.remainingLitres = 0;
       }
     });
+
+    // Never restore products absent from the live catalog or deactivated by admin.
+    saveLiveCatalogSnapshot(data.products);
+    state.catalogConnected = true;
+    state.catalogLoading = false;
+    state.catalogRetrying = false;
+    state.catalogPreview = false;
+    products = liveProducts;
+    const allowedIds = new Set(liveProducts.map(product => Number(product.id)));
+    const oldCount = state.cart.length;
+    state.cart = state.cart.filter(item => allowedIds.has(Number(item.id)));
+    if (state.cart.length !== oldCount) {
+      saveCart();
+      state.checkoutNotice = 'Some items were removed because they are not in the active catalog.';
+    }
+    window.products = products;
+    $('#storeNotice')?.classList.add('hidden');
+    renderCategories();
+    renderCatalog();
+    renderCart();
+    updateBadge();
+    refreshOpenProductModal();
+
+    // Catalog and category navigation are already visible. Capacity is an independent
+    // best-effort read; the Buy Once flow still verifies the selected delivery date.
     try {
       const capRes = await apiRequest('/api/v1/milk-capacity/available');
       if (capRes && capRes.success) {
@@ -1326,27 +1560,11 @@ async function loadCatalog() {
         });
       }
     } catch {}
-
-    // Never restore products absent from the live catalog or deactivated by admin.
-    state.catalogConnected = true;
-    state.catalogLoading = false;
-    products = liveProducts;
-    const allowedIds = new Set(liveProducts.map(product => Number(product.id)));
-    const oldCount = state.cart.length;
-    state.cart = state.cart.filter(item => allowedIds.has(Number(item.id)));
-    if (state.cart.length !== oldCount) {
-      saveCart();
-      state.checkoutNotice = 'Some items were removed because they are not in the active catalog.';
-    }
-    window.products = products;
-    $('#storeNotice')?.classList.add('hidden');
-    renderCategories();
-    renderCatalog();
-    renderCart();
-    updateBadge();
   } catch (error) {
     state.catalogConnected = false;
     state.catalogLoading = false;
+    state.catalogRetrying = false;
+    state.catalogPreview = false;
     // Fail closed: never expose disabled or stale products on API failure.
     products = [];
     window.products = products;
@@ -1785,27 +2003,66 @@ function renderCatalog() {
   const titleElem = $('#sectionTitle');
   const subtitleElem = $('#sectionSubtitle');
 
-  // Toggle View All button text and state if present
+  const isMilkShowcase = !state.searchTerm
+    && state.viewMode !== 'grid'
+    && state.selectedCategory === 'Fresh Milk'
+    && list.length > 0
+    && list.length <= 2
+    && list.every((p) => isFreshMilkProduct(p));
+
+  const isGridMode = !isMilkShowcase && (state.viewMode === 'grid' || Boolean(state.searchTerm) || state.selectedCategory === 'All');
+
+  // Toggle View All button text and state
   if (viewAllBtn) {
-    viewAllBtn.style.display = 'none';
+    viewAllBtn.style.display = '';
+    if (isGridMode) {
+      viewAllBtn.innerHTML = 'View As Carousel <span aria-hidden="true">⟲</span>';
+      viewAllBtn.classList.add('is-active');
+    } else {
+      viewAllBtn.innerHTML = 'View All <span aria-hidden="true">→</span>';
+      viewAllBtn.classList.remove('is-active');
+    }
   }
 
-  // Ensure container operates in static showcase grid mode
-  if (wrapper) {
-    wrapper.classList.remove('is-grid-view');
-    wrapper.classList.add('milk-showcase-container');
+  // Toggle container layout: Milk Showcase vs Grid vs 3D Carousel
+  if (isMilkShowcase) {
+    if (wrapper) {
+      wrapper.classList.remove('is-grid-view');
+      wrapper.classList.add('milk-showcase-container');
+    }
+    container.classList.remove('is-grid-view');
+    container.classList.add('milk-showcase-grid');
+    container.style.transform = 'none';
+    if (prevBtn) prevBtn.style.display = 'none';
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (dotsContainer) dotsContainer.style.display = 'none';
+  } else if (isGridMode) {
+    if (wrapper) {
+      wrapper.classList.remove('milk-showcase-container');
+      wrapper.classList.add('is-grid-view');
+    }
+    container.classList.remove('milk-showcase-grid');
+    container.classList.add('is-grid-view');
+    container.style.transform = 'none';
+    if (prevBtn) prevBtn.style.display = 'none';
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (dotsContainer) dotsContainer.style.display = 'none';
+  } else {
+    if (wrapper) {
+      wrapper.classList.remove('milk-showcase-container', 'is-grid-view');
+    }
+    container.classList.remove('milk-showcase-grid', 'is-grid-view');
+    if (prevBtn) prevBtn.style.display = '';
+    if (nextBtn) nextBtn.style.display = '';
+    if (dotsContainer) dotsContainer.style.display = '';
   }
-  container.classList.remove('is-grid-view');
-  container.classList.add('milk-showcase-grid');
-  container.style.transform = 'none';
-
-  if (prevBtn) prevBtn.style.display = 'none';
-  if (nextBtn) nextBtn.style.display = 'none';
-  if (dotsContainer) dotsContainer.style.display = 'none';
 
   if (state.searchTerm) {
     if (titleElem) titleElem.textContent = `Search results for "${state.searchTerm}"`;
     if (subtitleElem) subtitleElem.textContent = `Showing products matching "${state.searchTerm}"`;
+  } else if (isGridMode && state.selectedCategory === 'All') {
+    if (titleElem) titleElem.textContent = 'All Products';
+    if (subtitleElem) subtitleElem.textContent = 'Explore our full artisanal collection of pure dairy, wholesome bakery, and authentic pickles.';
   } else {
     const meta = CATEGORY_META[state.selectedCategory] || {
       title: 'Pure Fresh Milk',
@@ -1819,121 +2076,284 @@ function renderCatalog() {
 
   if (!list.length) {
     container.style.transform = 'none';
+    if (prevBtn) prevBtn.style.display = 'none';
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (state.catalogLoading) {
+      const skel = `
+        <article class="product-card product-skeleton" aria-hidden="true">
+          <div class="skeleton-block skeleton-img"></div>
+          <div class="card-body">
+            <div class="skeleton-block skeleton-line short"></div>
+            <div class="skeleton-block skeleton-line title"></div>
+            <div class="skeleton-block skeleton-line"></div>
+            <div class="skeleton-block skeleton-line btn"></div>
+          </div>
+        </article>`;
+      container.innerHTML = `${skel}${skel}<div role="status" aria-live="polite" class="sr-only">${state.catalogRetrying ? 'Reconnecting to the store automatically…' : 'Loading live product catalog…'}</div>`;
+      if (dotsContainer) dotsContainer.innerHTML = '';
+      return;
+    }
     container.innerHTML = `
-      <div style="width: 100%; min-width: 320px; padding: 48px 20px; text-align: center; color: var(--text-muted); margin: 0 auto; grid-column: 1 / -1;">
-        <h3 style="font-family: var(--serif); font-size: 1.6rem; color: var(--text); margin-bottom: 8px;">${state.catalogLoading ? 'Loading products…' : (!state.catalogConnected ? 'Products temporarily unavailable' : 'No items match your selection')}</h3>
-        <p style="font-size: 0.88rem;">${state.catalogLoading ? 'Checking live product availability.' : (!state.catalogConnected ? 'We could not verify current stock. Please try again shortly.' : 'Try a different category or check back soon.')}</p>
-        ${state.catalogConnected ? '<button class="card-add-btn" type="button" data-reset-filter style="margin-top: 14px;">Browse All Products</button>' : ''}
+      <div role="status" aria-live="polite" style="width: 100%; min-width: 0; padding: 48px 20px; text-align: center; color: var(--text-muted); margin: 0 auto; grid-column: 1 / -1;">
+        <h3 style="font-family: var(--serif); font-size: 1.6rem; color: var(--text); margin-bottom: 8px;">${!state.catalogConnected ? 'Products temporarily unavailable' : 'No items match your selection'}</h3>
+        <p style="font-size: 0.88rem;">${!state.catalogConnected ? 'We could not verify current stock. Please retry without reloading the page.' : 'Try a different category or check back soon.'}</p>
+        ${state.catalogConnected ? '<button class="card-add-btn" type="button" data-reset-filter style="margin-top: 14px;">Browse All Products</button>' : '<button class="card-add-btn" type="button" data-retry-catalog style="margin-top: 14px;">Try Again</button>'}
       </div>`;
     if (dotsContainer) dotsContainer.innerHTML = '';
     return;
+  }
+
+  // Clamp carousel index for multi-product carousel
+  if (state.carouselIndex >= list.length) state.carouselIndex = Math.max(0, list.length - 1);
+  if (state.carouselIndex < 0) state.carouselIndex = 0;
+
+  if (state.catalogPreview && !state.catalogConnected) {
+    const previewBanner = document.createElement('div');
+    previewBanner.className = 'catalog-preview-banner';
+    previewBanner.setAttribute('role', 'status');
+    previewBanner.textContent = 'Verifying live prices & availability…';
+    container.appendChild(previewBanner);
   }
 
   list.forEach((p, index) => {
     const card = document.createElement('article');
     card.className = 'product-card';
     card.dataset.id = p.id;
+    card.dataset.productId = p.id;
     card.dataset.index = index;
     card.tabIndex = 0;
     card.setAttribute('role', 'group');
-    card.setAttribute('aria-label', `${p.name}, starting from ₹${p.price}.`);
 
     const dietClass = p.isVeg ? 'veg' : 'non-veg';
     const dietTitle = p.isVeg ? 'Vegetarian' : 'Non-Vegetarian';
     const features = getProductFeatures(p);
-
-    const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
     const isMilkProduct = isFreshMilkProduct(p);
-    const isNonMilkOutOfStock = !isMilkProduct && Number.isFinite(Number(p.stockQuantity)) && Number(p.stockQuantity) <= 0;
+    const availState = getAvailabilityState(p);
+    const isNonMilkOutOfStock = !isMilkProduct && availState === 'out_of_stock';
+    const isNonMilkBlocked = !isMilkProduct && availState !== 'available';
 
-    const displayBadge = isMilkProduct
-      ? 'Daily Subscription'
-      : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge);
-    const badgeClass = isMilkProduct
-      ? 'product-card-badge sub-badge'
-      : (isNonMilkOutOfStock ? 'product-card-badge is-out-of-stock' : 'product-card-badge');
+    card.setAttribute('aria-label', `${p.name}, starting from ₹${p.price}${isNonMilkOutOfStock ? ', Out of Stock' : (availState === 'checking' ? ', Checking Availability' : '')}.`);
 
-    const highlightsHtml = features.map(f => `
-      <li class="quality-item">
-        <span class="quality-icon" aria-hidden="true">${f.icon}</span>
-        <span class="quality-text">${escapeHtml(f.text)}</span>
-      </li>
-    `).join('');
+    if (isMilkShowcase) {
+      const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
+      const displayBadge = 'Daily Subscription';
+      const badgeClass = 'product-card-badge sub-badge';
 
-    card.innerHTML = `
-      <div class="product-image">
-        ${displayBadge ? `<span class="${badgeClass}">${escapeHtml(displayBadge)}</span>` : ''}
-        <span class="fssai-indicator ${dietClass}" title="${dietTitle}"></span>
-        <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" decoding="async" loading="lazy"${p.imagePosition ? ` style="object-position: ${p.imagePosition};"` : ''}>
-      </div>
-      <div class="card-body">
-        <div class="card-header-block">
-          <span class="card-eyebrow">${isMilkProduct ? 'FARM FRESH DAILY' : escapeHtml(p.category || 'MILVANTA COLLECTION')}</span>
-          <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
+      const highlightsHtml = features.map(f => `
+        <li class="quality-item">
+          <span class="quality-icon" aria-hidden="true">${f.icon}</span>
+          <span class="quality-text">${escapeHtml(f.text)}</span>
+        </li>
+      `).join('');
+
+      card.innerHTML = `
+        <div class="product-image">
+          ${displayBadge ? `<span class="${badgeClass}">${escapeHtml(displayBadge)}</span>` : ''}
+          <span class="fssai-indicator ${dietClass}" title="${dietTitle}"></span>
+          ${renderProductPicture(p, index)}
         </div>
-        <div class="card-price-row">
-          <div class="card-price-left">
-            <span class="price-from">From </span>
-            <span class="card-price-val">₹${Number(p.price).toFixed(0)}</span>
-            <span class="card-size-label">/ ${escapeHtml(unitText)}</span>
+        <div class="card-body">
+          <div class="card-header-block">
+            <span class="card-eyebrow">FARM FRESH DAILY</span>
+            <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
           </div>
-          <span class="card-pack-pill">${isMilkProduct ? '500 ml · 1 Litre' : escapeHtml(p.size || unitText)}</span>
-        </div>
-        <ul class="card-quality-list">
-          ${highlightsHtml}
-        </ul>
-        ${isMilkProduct ? `
+          <div class="card-price-row">
+            <div class="card-price-left">
+              <span class="price-from">From </span>
+              <span class="card-price-val">₹${Number(p.price).toFixed(0)}</span>
+              <span class="card-size-label">/ ${escapeHtml(unitText)}</span>
+            </div>
+            <span class="card-pack-pill">500 ml · 1 Litre</span>
+          </div>
+          <ul class="card-quality-list">
+            ${highlightsHtml}
+          </ul>
           <div class="card-milk-choices">
             <button type="button" class="btn-milk-choice btn-milk-buy-once" data-milk-action="onetime" data-product-id="${p.id}" aria-label="Buy ${escapeHtml(p.name)} once">Buy Once</button>
             <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="subscription" data-product-id="${p.id}" aria-label="Daily subscription for ${escapeHtml(p.name)}">Daily Subscription</button>
           </div>
-        ` : `
-          <div class="card-capacity-status ${isNonMilkOutOfStock ? 'is-out' : 'is-available'}">
-            <span class="capacity-dot"></span>
-            <span class="capacity-text">
-              ${isNonMilkOutOfStock ? 'Currently out of stock' : 'In Stock · Available to order'}
-            </span>
-          </div>
-          <div class="card-milk-choices">
-            ${isNonMilkOutOfStock ? `
-              <button type="button" class="btn-milk-choice btn-milk-disabled" disabled>Out of Stock</button>
-            ` : `
-              <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="onetime" data-product-id="${p.id}" aria-label="View ${escapeHtml(p.name)} details">View Details</button>
+        </div>
+      `;
+
+      card.querySelectorAll('.btn-milk-choice').forEach((choiceBtn) => {
+        choiceBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const mode = choiceBtn.dataset.milkAction || 'onetime';
+          openProductModal(p.id, mode);
+        });
+      });
+
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('.card-round-cart-btn') || event.target.closest('.btn-milk-choice')) return;
+        openProductModal(p.id, 'onetime');
+      });
+    } else {
+      const pricePrefix = p.variants && p.variants.length > 1
+        ? '<span class="price-from" style="font-size:0.76rem;color:var(--text-muted);font-weight:600;margin-right:2px;">From </span>'
+        : '';
+      const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '';
+      const unitLabel = unitText ? `<span class="card-size-label">/ ${escapeHtml(unitText)}</span>` : '';
+
+      const featuresHtml = features.map(f => `
+        <span class="card-pill-tag">
+          <span class="pill-icon">${f.icon}</span>
+          <span>${escapeHtml(f.text)}</span>
+        </span>
+      `).join('');
+
+      const displayBadge = isMilkProduct
+        ? 'Daily Subscription'
+        : (availState === 'checking'
+            ? 'Checking Availability'
+            : (availState === 'unavailable'
+                ? 'Availability Unavailable'
+                : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge)));
+      const badgeClass = isMilkProduct
+        ? 'product-card-badge sub-badge'
+        : (isNonMilkOutOfStock ? 'product-card-badge is-out-of-stock' : 'product-card-badge');
+
+      card.innerHTML = `
+        <div class="product-image">
+          ${displayBadge ? `<span class="${badgeClass}">${escapeHtml(displayBadge)}</span>` : ''}
+          <span class="fssai-indicator ${dietClass}" title="${dietTitle}"></span>
+          ${renderProductPicture(p, index)}
+        </div>
+        <div class="card-body">
+          <h3 class="product-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
+          <div class="card-price-row">
+            <div class="card-price-left">
+              <span class="card-price-val">${pricePrefix}₹${Number(p.price).toFixed(0)}</span>
+              ${unitLabel}
+            </div>
+            ${isMilkProduct ? '' : `
+              <button type="button" class="card-round-cart-btn" data-card-cart="${p.id}" aria-label="${availState === 'checking' ? `Checking availability for ${escapeHtml(p.name)}` : (isNonMilkOutOfStock ? `${escapeHtml(p.name)} out of stock` : `Add ${escapeHtml(p.name)} to cart`)}" title="${availState === 'checking' ? 'Checking Availability' : (isNonMilkOutOfStock ? 'Out of Stock' : 'Add to cart')}"${isNonMilkBlocked ? ' disabled' : ''}>
+                <svg viewBox="0 0 24 24"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49c.08-.14.12-.31.12-.48 0-.55-.45-1-1-1H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z"/></svg>
+              </button>
             `}
           </div>
-        `}
-      </div>
-    `;
+          <div class="card-feature-pills">
+            ${featuresHtml}
+          </div>
+          ${isMilkProduct ? `
+            <div class="card-milk-choices" style="margin-top: 12px;">
+              <button type="button" class="btn-milk-choice btn-milk-buy-once" data-milk-action="onetime" data-product-id="${p.id}" aria-label="Buy ${escapeHtml(p.name)} once">Buy Once</button>
+              <button type="button" class="btn-milk-choice btn-milk-sub" data-milk-action="subscription" data-product-id="${p.id}" aria-label="Daily subscription for ${escapeHtml(p.name)}">Daily Subscription</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
 
-    // Dual purchase choices on milk card
-    card.querySelectorAll('.btn-milk-choice').forEach((choiceBtn) => {
-      choiceBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const mode = choiceBtn.dataset.milkAction || 'onetime';
-        openProductModal(p.id, mode);
+      card.querySelectorAll('.card-round-cart-btn').forEach((roundBtn) => {
+        if (!isNonMilkOutOfStock) {
+          roundBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            addToCart(p.id, 1, p.variants && p.variants.length ? p.variants[0] : null);
+          });
+        }
       });
-    });
 
-    // Clicking anywhere on product card opens product detail modal
-    card.addEventListener('click', (event) => {
-      if (event.target.closest('.card-round-cart-btn') || event.target.closest('.btn-milk-choice')) return;
-      openProductModal(p.id, 'onetime');
-    });
+      card.querySelectorAll('.btn-milk-choice').forEach((choiceBtn) => {
+        choiceBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const mode = choiceBtn.dataset.milkAction || 'onetime';
+          openProductModal(p.id, mode);
+        });
+      });
+
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('.card-round-cart-btn') || event.target.closest('.btn-milk-choice')) return;
+        if (!isGridMode) {
+          const idx = Number(card.dataset.index);
+          if (!isNaN(idx) && idx !== state.carouselIndex) {
+            state.carouselIndex = idx;
+            updateCarouselPositions();
+            return;
+          }
+        }
+        openProductModal(p.id, 'onetime');
+      });
+    }
 
     container.append(card);
   });
+
+  if (!isMilkShowcase && !isGridMode) {
+    requestAnimationFrame(() => updateCarouselPositions());
+  } else if (dotsContainer) {
+    dotsContainer.innerHTML = '';
+  }
 }
 
-// Neutral placeholder for carousel position updates (replaced by static two-product showcase)
+// 3D Carousel Position & Perspective Engine
 function updateCarouselPositions() {
+  if (state.viewMode === 'grid') return;
   const container = $('#productCarousel');
-  if (container) container.style.transform = 'none';
+  const wrapper = $('#carouselWrapper');
+  if (!container || !wrapper || container.classList.contains('milk-showcase-grid') || container.classList.contains('is-grid-view')) {
+    if (container) container.style.transform = 'none';
+    return;
+  }
+
+  const cards = container.querySelectorAll('.product-card');
+  if (!cards.length) return;
+
+  if (state.carouselIndex < 0) state.carouselIndex = 0;
+  if (state.carouselIndex >= cards.length) state.carouselIndex = cards.length - 1;
+
+  const currentIdx = state.carouselIndex;
+  const activeCard = cards[currentIdx];
+  if (!activeCard) return;
+
+  const wrapperWidth = wrapper.clientWidth;
+  const cardLeft = activeCard.offsetLeft;
+  const cardWidth = activeCard.offsetWidth;
+  const targetX = (wrapperWidth / 2) - (cardLeft + (cardWidth / 2));
+
+  container.style.transform = `translate3d(${Math.round(targetX)}px, 0, 0)`;
+
+  cards.forEach((card, i) => {
+    card.classList.remove('is-center', 'is-adjacent', 'is-far', 'is-edge');
+    const delta = Math.abs(i - currentIdx);
+    if (delta === 0) {
+      card.classList.add('is-center');
+      card.setAttribute('aria-current', 'true');
+    } else if (delta === 1) {
+      card.classList.add('is-adjacent');
+      card.removeAttribute('aria-current');
+    } else if (delta === 2) {
+      card.classList.add('is-far');
+      card.removeAttribute('aria-current');
+    } else {
+      card.classList.add('is-edge');
+      card.removeAttribute('aria-current');
+    }
+  });
+
+  renderCarouselDots(cards.length, currentIdx);
 }
 
-// Neutral placeholder for carousel dots (dots removed in two-product showcase)
+// Carousel Dots Navigation
 function renderCarouselDots(total, current) {
   const dotsContainer = $('#carouselDots');
-  if (dotsContainer) dotsContainer.innerHTML = '';
+  if (!dotsContainer) return;
+  if (total <= 1) {
+    dotsContainer.innerHTML = '';
+    return;
+  }
+
+  dotsContainer.innerHTML = Array.from({ length: total }).map((_, i) => `
+    <button type="button" class="carousel-dot${i === current ? ' active' : ''}" data-dot-index="${i}" aria-label="Go to product ${i + 1} of ${total}"></button>
+  `).join('');
+
+  dotsContainer.querySelectorAll('.carousel-dot').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      const idx = Number(dot.dataset.dotIndex);
+      if (!isNaN(idx)) {
+        state.carouselIndex = idx;
+        updateCarouselPositions();
+      }
+    });
+  });
 }
 
 // Product Detail Modal
@@ -1958,18 +2378,34 @@ function openProductModal(id, initialMode = 'onetime') {
 
   // Stock availability badge & Add to Cart button state (milk capacity is evaluated separately in Buy Once flow)
   const isMilk = isFreshMilkProduct(p);
-  const stock = Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0;
-  const unavailable = !isMilk && (!state.catalogConnected || stock <= 0);
+  const avail = getAvailabilityState(p);
   const stockBadge = $('#modalStock');
   const addBtn = $('#modalAddToCart');
 
-  if (unavailable) {
+  if (!state.catalogConnected) {
+    const isChecking = state.catalogLoading || state.catalogPreview;
+    if (stockBadge) {
+      stockBadge.innerHTML = `<span class="stock-dot ${isChecking ? '' : 'out'}">●</span> <span id="modalStockText">${isChecking ? 'Checking Availability' : 'Availability Unavailable'}</span>`;
+    }
+    if (addBtn) {
+      addBtn.disabled = true;
+      addBtn.innerHTML = `<span>${isChecking ? 'Verifying live prices…' : 'Availability Unavailable'}</span>`;
+    }
+  } else if (!isMilk && avail === 'out_of_stock') {
     if (stockBadge) {
       stockBadge.innerHTML = '<span class="stock-dot out">●</span> <span id="modalStockText">Out of Stock</span>';
     }
     if (addBtn) {
       addBtn.disabled = true;
       addBtn.innerHTML = '<span>Out of stock</span>';
+    }
+  } else if (!isMilk && avail === 'checking') {
+    if (stockBadge) {
+      stockBadge.innerHTML = '<span class="stock-dot">●</span> <span id="modalStockText">Checking Availability</span>';
+    }
+    if (addBtn) {
+      addBtn.disabled = true;
+      addBtn.innerHTML = '<span>Checking Availability…</span>';
     }
   } else {
     if (stockBadge) {
@@ -2111,6 +2547,19 @@ function stopBuyOnceModalPolling() {
     clearInterval(buyOnceModalTimer);
     buyOnceModalTimer = null;
   }
+}
+
+function refreshOpenProductModal() {
+  const modal = $('#productModal');
+  if (!modal || modal.classList?.contains('hidden') || !state.activeProductId) return;
+  const p = findProductById(state.activeProductId);
+  if (!p) {
+    closeProductModal();
+    state.checkoutNotice = 'This product is no longer available in the active catalog.';
+    renderCart();
+    return;
+  }
+  openProductModal(p.id, state.purchaseMode || 'onetime');
 }
 
 function closeProductModal() {
@@ -3193,6 +3642,9 @@ document.addEventListener('DOMContentLoaded', () => {
   renderCart();
   updateBadge();
   loadCatalog();
+  window.addEventListener('online', () => {
+    if (!state.catalogConnected && !state.catalogLoading) loadCatalog();
+  });
   restoreSession();
   updatePincodeDisplays(state.pincode);
   updateAccountButton();
@@ -3443,17 +3895,46 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // View All Button
   const handleViewAllAction = () => {
-    state.viewMode = 'grid';
-    state.selectedCategory = 'All';
-    state.dietaryFilter = 'all';
-    state.searchTerm = '';
-    if ($('#searchInput')) $('#searchInput').value = '';
-    document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
+    if (state.viewMode === 'grid') {
+      state.viewMode = 'carousel';
+      state.selectedCategory = 'Fresh Milk';
+      state.dietaryFilter = 'all';
+      state.carouselIndex = 1;
+      document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
+    } else {
+      state.viewMode = 'grid';
+      state.selectedCategory = 'All';
+      state.dietaryFilter = 'all';
+      state.searchTerm = '';
+      if ($('#searchInput')) $('#searchInput').value = '';
+      document.querySelectorAll('.diet-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.diet === 'all'));
+    }
     renderCategories();
     renderCatalog();
   };
   $('#viewAllBtn')?.addEventListener('click', handleViewAllAction);
   $('.view-all')?.addEventListener('click', handleViewAllAction);
+
+  // Carousel Arrow Controls
+  $('#prevBtn')?.addEventListener('click', () => {
+    const list = visibleProducts();
+    if (list.length <= 1) return;
+    state.carouselIndex = (state.carouselIndex - 1 + list.length) % list.length;
+    updateCarouselPositions();
+  });
+
+  $('#nextBtn')?.addEventListener('click', () => {
+    const list = visibleProducts();
+    if (list.length <= 1) return;
+    state.carouselIndex = (state.carouselIndex + 1) % list.length;
+    updateCarouselPositions();
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.viewMode !== 'grid') {
+      requestAnimationFrame(() => updateCarouselPositions());
+    }
+  });
 
   // Navigation category links
   document.querySelectorAll('[data-category-nav]').forEach((link) => {
@@ -3787,6 +4268,11 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    if (event.target.closest('[data-retry-catalog]')) {
+      loadCatalog();
+      return;
+    }
+
     // Reset filters
     if (event.target.closest('[data-reset-filter]')) {
       state.selectedCategory = 'All';
@@ -3806,8 +4292,15 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // Place order - require login before allowing into checkout page
+    // Place order - require live catalog verification & login before allowing into checkout page
     if (event.target.closest('[data-place-order]') || event.target.closest('#cartPlaceOrderBtn')) {
+      if (!state.catalogConnected) {
+        state.checkoutNotice = 'Verifying live prices & availability before checkout. Please wait a moment.';
+        renderCart();
+        setCartOpen(true);
+        loadCatalog();
+        return;
+      }
       const isLogged = Boolean(authToken || state.customer || localStorage.getItem('milvanta-user'));
       if (!isLogged) {
         sessionStorage.setItem('milvanta-pending-checkout', 'true');
