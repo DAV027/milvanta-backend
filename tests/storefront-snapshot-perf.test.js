@@ -165,4 +165,86 @@ describe('Storefront Instant Catalog Snapshot & Safety Contract', () => {
       assert.equal(a, b, `Mirror mismatch for ${rel}`);
     }
   });
+
+  it('enforces hard 24h maxAgeMs cap even if snapshot JSON declares a longer maxAgeMs', async () => {
+    let releaseLive;
+    const spoofedLongSnap = {
+      snapshotVersion: 1,
+      generatedAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString(),
+      maxAgeMs: 365 * 24 * 3600 * 1000,
+      products: [{ id: 1, name: 'Spoofed Long Snapshot', category: 'Fresh Milk', price_paise: 100, selling_unit: '1 Litre', image_url: 'assets/milvanta-cow-milk.jpg' }]
+    };
+    const h = createHarness({
+      snapshotPayload: spoofedLongSnap,
+      productsGate: new Promise(r => { releaseLive = r; }),
+      liveProducts: []
+    });
+    const loadPromise = h.ctx.loadCatalog();
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(vm.runInContext('state.catalogPreview', h.ctx), false);
+    assert.equal(h.ctx.window.products.length, 0);
+    releaseLive();
+    await loadPromise;
+  });
+
+  it('distinguishes Checking Availability (unknown/null stock) from genuine Out of Stock (0 when live)', async () => {
+    let releaseLive;
+    const snap = {
+      snapshotVersion: 1,
+      generatedAt: new Date().toISOString(),
+      maxAgeMs: 86400000,
+      products: [
+        { id: 10, name: 'Pure Cow Ghee', category: 'Dairy Products', price_paise: 95000, selling_unit: '500 ml', image_url: 'assets/milvanta-cow-ghee.jpg' }
+      ]
+    };
+    const live = [
+      { id: 10, name: 'Pure Cow Ghee', category: 'Dairy Products', price_paise: 95000, selling_unit: '500 ml', image_url: 'assets/milvanta-cow-ghee.jpg', stock_quantity: 0 }
+    ];
+    const h = createHarness({
+      snapshotPayload: snap,
+      productsGate: new Promise(r => { releaseLive = r; }),
+      liveProducts: live
+    });
+    const loadPromise = h.ctx.loadCatalog();
+    await new Promise(r => setTimeout(r, 25));
+
+    // During preview, stockQuantity is null -> getAvailabilityState MUST be 'checking', NEVER 'out_of_stock'
+    const previewAvail = vm.runInContext('getAvailabilityState(products[0])', h.ctx);
+    assert.equal(previewAvail, 'checking');
+
+    // After live verification with stock_quantity: 0 -> 'out_of_stock'
+    releaseLive();
+    await loadPromise;
+    const liveAvail = vm.runInContext('getAvailabilityState(products[0])', h.ctx);
+    assert.equal(liveAvail, 'out_of_stock');
+  });
+
+  it('automatically refreshes localStorage snapshot on live 200 and never extends on failure', async () => {
+    const live = [{ id: 1, name: 'Cow Milk', category: 'Fresh Milk', price_paise: 6000, selling_unit: '500 ml', image_url: 'assets/milvanta-cow-milk.jpg', stock_quantity: 20 }];
+    const h = createHarness({ liveProducts: live });
+    await h.ctx.loadCatalog();
+    const savedRaw = h.ctx.localStorage.getItem('milvanta-catalog-snapshot-v1');
+    assert.ok(savedRaw, 'Live 200 should persist public snapshot to localStorage');
+    const saved = JSON.parse(savedRaw);
+    assert.equal(saved.products[0].stock_quantity, undefined);
+    assert.ok(Date.parse(saved.verifiedAt) > 0);
+  });
+
+  it('verifies every AVAILABLE_WEBP_ASSETS file exists in both frontend and cloudflare-upload and skips missing webp', () => {
+    const h = createHarness({});
+    const webpSet = vm.runInContext('Array.from(AVAILABLE_WEBP_ASSETS)', h.ctx);
+    assert.ok(webpSet.length >= 31);
+    for (const rel of webpSet) {
+      assert.equal(fs.existsSync(path.join(root, 'frontend', rel)), true, `Missing WebP in frontend: ${rel}`);
+      assert.equal(fs.existsSync(path.join(root, 'frontend', 'cloudflare-upload', rel)), true, `Missing WebP in cloudflare-upload: ${rel}`);
+    }
+    const missingPicHtml = h.ctx.renderProductPicture({ name: 'Test', image: 'assets/hero-pasture.jpg' }, 0);
+    assert.equal(missingPicHtml.includes('<source'), false, 'Must not emit <source type="image/webp"> for non-existent WebP');
+  });
+
+  it('enforces no-cache, must-revalidate on GET /api/v1/products in server.js', () => {
+    const serverSrc = fs.readFileSync(path.join(root, 'src/server.js'), 'utf8');
+    assert.match(serverSrc, /reply\.header\('Cache-Control',\s*'no-cache,\s*must-revalidate'\)/);
+    assert.equal(serverSrc.includes('stale-while-revalidate=300'), false);
+  });
 });

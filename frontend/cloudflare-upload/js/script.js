@@ -950,10 +950,20 @@ function updateModalAddToCartBtn() {
   const p = findProductById(state.activeProductId);
   if (!p) return;
 
+  const stockBadge = $('#modalStock');
+  if (!state.catalogConnected) {
+    addBtn.disabled = true;
+    const isChecking = state.catalogLoading || state.catalogPreview;
+    addBtn.innerHTML = `<span>${isChecking ? 'Verifying live prices…' : 'Availability Unavailable'}</span>`;
+    if (stockBadge) {
+      stockBadge.innerHTML = `<span class="stock-dot ${isChecking ? '' : 'out'}">●</span> <span id="modalStockText">${isChecking ? 'Checking Availability' : 'Availability Unavailable'}</span>`;
+    }
+    return;
+  }
+
   if (isFreshMilkProduct(p)) {
     if (state.purchaseMode === 'subscription') {
       addBtn.disabled = false;
-      const stockBadge = $('#modalStock');
       if (stockBadge) {
         stockBadge.innerHTML = '<span class="stock-dot">●</span> <span id="modalStockText">Daily Subscription Eligible · Morning 6–7 AM</span>';
       }
@@ -964,10 +974,15 @@ function updateModalAddToCartBtn() {
     return;
   }
 
-  const stock = p?.stockQuantity !== undefined ? p.stockQuantity : 0;
-  if (!state.catalogConnected || stock <= 0) {
+  const avail = getAvailabilityState(p);
+  if (avail === 'checking') {
     addBtn.disabled = true;
-    addBtn.innerHTML = '<span>Out of stock</span>';
+    addBtn.innerHTML = '<span>Checking Availability…</span>';
+    return;
+  }
+  if (avail !== 'available') {
+    addBtn.disabled = true;
+    addBtn.innerHTML = `<span>${avail === 'out_of_stock' ? 'Out of stock' : 'Availability Unavailable'}</span>`;
     return;
   }
   addBtn.disabled = false;
@@ -1256,16 +1271,62 @@ function clearCustomerSessionImmediately() {
 
 // Live Catalog Loader
 // Public read-only catalog: cold starts must not log out customers or retry mutations.
-const SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const NON_WEBP_ASSETS = new Set(['assets/hero-pasture.jpg', 'assets/walnut-brownie-alt.jpg']);
+const HARD_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const LIVE_SNAPSHOT_STORAGE_KEY = 'milvanta-catalog-snapshot-v1';
+const AVAILABLE_WEBP_ASSETS = new Set([
+  'assets/MILVANTA_ONLY_TM.jpg.webp',
+  'assets/WhatsApp Image 2026-10-14 at 10.16.35 PM.webp',
+  'assets/avakaya-mango-pickle.webp',
+  'assets/butter-cake.webp',
+  'assets/chicken-pickle-boneless.webp',
+  'assets/fish-pickle-boneless.webp',
+  'assets/gongura-chicken-pickle.webp',
+  'assets/gongura-mutton-pickle.webp',
+  'assets/gongura-pickle.webp',
+  'assets/kowa-cake.webp',
+  'assets/malai-paneer.webp',
+  'assets/milvanta-buffalo-ghee.webp',
+  'assets/milvanta-buffalo-milk.webp',
+  'assets/milvanta-cow-ghee.webp',
+  'assets/milvanta-cow-milk.webp',
+  'assets/milvanta-curd.webp',
+  'assets/milvanta-dairy-showcase.webp',
+  'assets/milvanta-ghee-paneer.webp',
+  'assets/milvanta-ghee.webp',
+  'assets/milvanta-meat-pickles-menu.webp',
+  'assets/milvanta-paneer.webp',
+  'assets/muesli.webp',
+  'assets/mutton-pickle-boneless.webp',
+  'assets/non-vegetarian-pickles-menu.webp',
+  'assets/pandu-mirchi-pickle.webp',
+  'assets/prawns-pickle.webp',
+  'assets/raagi-cookies.webp',
+  'assets/tomato-pickle.webp',
+  'assets/usirikaya-pickle.webp',
+  'assets/vegetarian-pickles-menu.webp',
+  'assets/walnut-raagi-brownie.webp'
+]);
+
+function getAvailabilityState(p) {
+  if (!state.catalogConnected) {
+    return (state.catalogLoading || state.catalogPreview) ? 'checking' : 'unavailable';
+  }
+  if (isFreshMilkProduct(p)) return 'available';
+  if (p.stockQuantity === null || p.stockQuantity === undefined) return 'checking';
+  const num = Number(p.stockQuantity);
+  if (!Number.isFinite(num)) return 'checking';
+  return num <= 0 ? 'out_of_stock' : 'available';
+}
 
 function renderProductPicture(p, index) {
   const imgSrc = String(p.image || 'assets/milvanta-cow-milk.jpg');
   const isAboveFold = index < 2;
   const imgAttrs = `alt="${escapeHtml(p.name)}" width="400" height="300" decoding="async" loading="${isAboveFold ? 'eager' : 'lazy'}" fetchpriority="${isAboveFold ? 'high' : 'auto'}"${p.imagePosition ? ` style="object-position: ${p.imagePosition};"` : ''}`;
-  if (imgSrc.startsWith('assets/') && /\.(jpe?g|png)$/i.test(imgSrc) && !NON_WEBP_ASSETS.has(imgSrc)) {
+  if (imgSrc.startsWith('assets/') && /\.(jpe?g|png)$/i.test(imgSrc)) {
     const webpSrc = imgSrc.replace(/\.(jpe?g|png)$/i, '.webp');
-    return `<picture><source type="image/webp" srcset="${escapeHtml(webpSrc)}"><img src="${escapeHtml(imgSrc)}" ${imgAttrs}></picture>`;
+    if (AVAILABLE_WEBP_ASSETS.has(webpSrc)) {
+      return `<picture><source type="image/webp" srcset="${escapeHtml(webpSrc)}"><img src="${escapeHtml(imgSrc)}" ${imgAttrs}></picture>`;
+    }
   }
   return `<img src="${escapeHtml(imgSrc)}" ${imgAttrs}>`;
 }
@@ -1305,7 +1366,52 @@ function mapPublishedProducts(rawList, isSnapshot = false) {
   });
 }
 
+function isSnapshotFresh(snap) {
+  if (!snap || !Array.isArray(snap.products) || !snap.products.length) return false;
+  const tsRaw = snap.verifiedAt || snap.generatedAt;
+  if (!tsRaw) return false;
+  const generatedTs = Date.parse(tsRaw);
+  const declaredMax = Number.isFinite(Number(snap.maxAgeMs)) && Number(snap.maxAgeMs) > 0
+    ? Number(snap.maxAgeMs)
+    : HARD_SNAPSHOT_MAX_AGE_MS;
+  // Enforce hard maximum snapshot age regardless of maxAgeMs supplied by the file.
+  const effectiveMaxAge = Math.min(declaredMax, HARD_SNAPSHOT_MAX_AGE_MS);
+  const age = Date.now() - generatedTs;
+  return Number.isFinite(generatedTs) && age >= 0 && age <= effectiveMaxAge;
+}
+
+function saveLiveCatalogSnapshot(rawProducts) {
+  try {
+    if (!Array.isArray(rawProducts) || !rawProducts.length) return;
+    const sanitized = rawProducts.map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description || '',
+      category: p.category,
+      price_paise: Number(p.price_paise),
+      selling_unit: p.selling_unit,
+      image_url: p.image_url
+    }));
+    localStorage.setItem(LIVE_SNAPSHOT_STORAGE_KEY, JSON.stringify({
+      snapshotVersion: 1,
+      verifiedAt: new Date().toISOString(),
+      maxAgeMs: HARD_SNAPSHOT_MAX_AGE_MS,
+      products: sanitized
+    }));
+  } catch {}
+}
+
 async function fetchCatalogSnapshot() {
+  let localSnap = null;
+  try {
+    const cached = localStorage.getItem(LIVE_SNAPSHOT_STORAGE_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (isSnapshotFresh(parsed)) localSnap = parsed;
+      else localStorage.removeItem(LIVE_SNAPSHOT_STORAGE_KEY);
+    }
+  } catch {}
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3500);
   try {
@@ -1315,20 +1421,19 @@ async function fetchCatalogSnapshot() {
       cache: 'default',
       signal: controller.signal
     });
-    if (!response.ok) return null;
-    const snap = await response.json();
-    if (!snap || !Array.isArray(snap.products) || !snap.products.length || !snap.generatedAt) return null;
-    const generatedTs = Date.parse(snap.generatedAt);
-    const maxAge = Number.isFinite(Number(snap.maxAgeMs)) && Number(snap.maxAgeMs) > 0 ? Number(snap.maxAgeMs) : SNAPSHOT_MAX_AGE_MS;
-    if (!Number.isFinite(generatedTs) || Date.now() - generatedTs < 0 || Date.now() - generatedTs > maxAge) {
-      return null; // Expired snapshot must not be treated as current.
+    if (response.ok) {
+      const staticSnap = await response.json();
+      if (isSnapshotFresh(staticSnap)) {
+        if (!localSnap || Date.parse(staticSnap.generatedAt) > Date.parse(localSnap.verifiedAt)) {
+          return staticSnap.products;
+        }
+      }
     }
-    return snap.products;
   } catch {
-    return null;
   } finally {
     clearTimeout(timer);
   }
+  return localSnap ? localSnap.products : null;
 }
 
 let catalogFlight = null;
@@ -1417,6 +1522,7 @@ async function loadCatalogOnce() {
     });
 
     // Never restore products absent from the live catalog or deactivated by admin.
+    saveLiveCatalogSnapshot(data.products);
     state.catalogConnected = true;
     state.catalogLoading = false;
     state.catalogRetrying = false;
@@ -1435,6 +1541,7 @@ async function loadCatalogOnce() {
     renderCatalog();
     renderCart();
     updateBadge();
+    refreshOpenProductModal();
 
     // Catalog and category navigation are already visible. Capacity is an independent
     // best-effort read; the Buy Once flow still verifies the selected delivery date.
@@ -2000,6 +2107,14 @@ function renderCatalog() {
   if (state.carouselIndex >= list.length) state.carouselIndex = Math.max(0, list.length - 1);
   if (state.carouselIndex < 0) state.carouselIndex = 0;
 
+  if (state.catalogPreview && !state.catalogConnected) {
+    const previewBanner = document.createElement('div');
+    previewBanner.className = 'catalog-preview-banner';
+    previewBanner.setAttribute('role', 'status');
+    previewBanner.textContent = 'Verifying live prices & availability…';
+    container.appendChild(previewBanner);
+  }
+
   list.forEach((p, index) => {
     const card = document.createElement('article');
     card.className = 'product-card';
@@ -2013,9 +2128,11 @@ function renderCatalog() {
     const dietTitle = p.isVeg ? 'Vegetarian' : 'Non-Vegetarian';
     const features = getProductFeatures(p);
     const isMilkProduct = isFreshMilkProduct(p);
-    const isNonMilkOutOfStock = !isMilkProduct && Number.isFinite(Number(p.stockQuantity)) && Number(p.stockQuantity) <= 0;
+    const availState = getAvailabilityState(p);
+    const isNonMilkOutOfStock = !isMilkProduct && availState === 'out_of_stock';
+    const isNonMilkBlocked = !isMilkProduct && availState !== 'available';
 
-    card.setAttribute('aria-label', `${p.name}, starting from ₹${p.price}${isNonMilkOutOfStock ? ', Out of Stock' : ''}.`);
+    card.setAttribute('aria-label', `${p.name}, starting from ₹${p.price}${isNonMilkOutOfStock ? ', Out of Stock' : (availState === 'checking' ? ', Checking Availability' : '')}.`);
 
     if (isMilkShowcase) {
       const unitText = p.size ? p.size.replace(/pouch|bottle|jar|pack|tin/i, '').trim() : '500 ml';
@@ -2086,7 +2203,11 @@ function renderCatalog() {
 
       const displayBadge = isMilkProduct
         ? 'Daily Subscription'
-        : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge);
+        : (availState === 'checking'
+            ? 'Checking Availability'
+            : (availState === 'unavailable'
+                ? 'Availability Unavailable'
+                : (isNonMilkOutOfStock ? 'Out of Stock' : p.badge)));
       const badgeClass = isMilkProduct
         ? 'product-card-badge sub-badge'
         : (isNonMilkOutOfStock ? 'product-card-badge is-out-of-stock' : 'product-card-badge');
@@ -2105,7 +2226,7 @@ function renderCatalog() {
               ${unitLabel}
             </div>
             ${isMilkProduct ? '' : `
-              <button type="button" class="card-round-cart-btn" data-card-cart="${p.id}" aria-label="${isNonMilkOutOfStock ? `${escapeHtml(p.name)} out of stock` : `Add ${escapeHtml(p.name)} to cart`}" title="${isNonMilkOutOfStock ? 'Out of Stock' : 'Add to cart'}"${isNonMilkOutOfStock ? ' disabled' : ''}>
+              <button type="button" class="card-round-cart-btn" data-card-cart="${p.id}" aria-label="${availState === 'checking' ? `Checking availability for ${escapeHtml(p.name)}` : (isNonMilkOutOfStock ? `${escapeHtml(p.name)} out of stock` : `Add ${escapeHtml(p.name)} to cart`)}" title="${availState === 'checking' ? 'Checking Availability' : (isNonMilkOutOfStock ? 'Out of Stock' : 'Add to cart')}"${isNonMilkBlocked ? ' disabled' : ''}>
                 <svg viewBox="0 0 24 24"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49c.08-.14.12-.31.12-.48 0-.55-.45-1-1-1H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z"/></svg>
               </button>
             `}
@@ -2257,18 +2378,34 @@ function openProductModal(id, initialMode = 'onetime') {
 
   // Stock availability badge & Add to Cart button state (milk capacity is evaluated separately in Buy Once flow)
   const isMilk = isFreshMilkProduct(p);
-  const stock = Number.isFinite(Number(p.stockQuantity)) ? Number(p.stockQuantity) : 0;
-  const unavailable = !isMilk && (!state.catalogConnected || stock <= 0);
+  const avail = getAvailabilityState(p);
   const stockBadge = $('#modalStock');
   const addBtn = $('#modalAddToCart');
 
-  if (unavailable) {
+  if (!state.catalogConnected) {
+    const isChecking = state.catalogLoading || state.catalogPreview;
+    if (stockBadge) {
+      stockBadge.innerHTML = `<span class="stock-dot ${isChecking ? '' : 'out'}">●</span> <span id="modalStockText">${isChecking ? 'Checking Availability' : 'Availability Unavailable'}</span>`;
+    }
+    if (addBtn) {
+      addBtn.disabled = true;
+      addBtn.innerHTML = `<span>${isChecking ? 'Verifying live prices…' : 'Availability Unavailable'}</span>`;
+    }
+  } else if (!isMilk && avail === 'out_of_stock') {
     if (stockBadge) {
       stockBadge.innerHTML = '<span class="stock-dot out">●</span> <span id="modalStockText">Out of Stock</span>';
     }
     if (addBtn) {
       addBtn.disabled = true;
       addBtn.innerHTML = '<span>Out of stock</span>';
+    }
+  } else if (!isMilk && avail === 'checking') {
+    if (stockBadge) {
+      stockBadge.innerHTML = '<span class="stock-dot">●</span> <span id="modalStockText">Checking Availability</span>';
+    }
+    if (addBtn) {
+      addBtn.disabled = true;
+      addBtn.innerHTML = '<span>Checking Availability…</span>';
     }
   } else {
     if (stockBadge) {
@@ -2410,6 +2547,19 @@ function stopBuyOnceModalPolling() {
     clearInterval(buyOnceModalTimer);
     buyOnceModalTimer = null;
   }
+}
+
+function refreshOpenProductModal() {
+  const modal = $('#productModal');
+  if (!modal || modal.classList?.contains('hidden') || !state.activeProductId) return;
+  const p = findProductById(state.activeProductId);
+  if (!p) {
+    closeProductModal();
+    state.checkoutNotice = 'This product is no longer available in the active catalog.';
+    renderCart();
+    return;
+  }
+  openProductModal(p.id, state.purchaseMode || 'onetime');
 }
 
 function closeProductModal() {
@@ -4142,8 +4292,15 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // Place order - require login before allowing into checkout page
+    // Place order - require live catalog verification & login before allowing into checkout page
     if (event.target.closest('[data-place-order]') || event.target.closest('#cartPlaceOrderBtn')) {
+      if (!state.catalogConnected) {
+        state.checkoutNotice = 'Verifying live prices & availability before checkout. Please wait a moment.';
+        renderCart();
+        setCartOpen(true);
+        loadCatalog();
+        return;
+      }
       const isLogged = Boolean(authToken || state.customer || localStorage.getItem('milvanta-user'));
       if (!isLogged) {
         sessionStorage.setItem('milvanta-pending-checkout', 'true');

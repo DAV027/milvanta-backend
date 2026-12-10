@@ -1015,7 +1015,8 @@ app.get('/api/v1/products', async (request, reply) => {
   );
   const payload = JSON.stringify({ products: rows });
   const etag = `"${crypto.createHash('sha256').update(payload).digest('hex').slice(0, 16)}"`;
-  reply.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=300');
+  // Never allow stale stock_quantity or deactivated products to be served without origin revalidation.
+  reply.header('Cache-Control', 'no-cache, must-revalidate');
   reply.header('ETag', etag);
   if (request.headers['if-none-match'] === etag) {
     return reply.code(304).send();
