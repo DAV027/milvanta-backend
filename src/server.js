@@ -998,7 +998,7 @@ app.patch('/api/v1/customers/notifications/preferences', {preHandler:app.authent
   catch(error) { return reply.code(error.statusCode || 503).send({error:error.code || 'preferences_unavailable'}); }
 });
 
-app.get('/api/v1/products', async (_request, reply) => {
+app.get('/api/v1/products', async (request, reply) => {
   if (!pool) return reply.code(503).send({ error: 'database_not_configured' });
   const { rows } = await pool.query(
     `SELECT id, name, description, category, price_paise, selling_unit, image_url, GREATEST(0, stock_quantity - reserved_stock) AS stock_quantity
@@ -1013,7 +1013,14 @@ app.get('/api/v1/products', async (_request, reply) => {
          ELSE 6
        END, id ASC`
   );
-  return { products: rows };
+  const payload = JSON.stringify({ products: rows });
+  const etag = `"${crypto.createHash('sha256').update(payload).digest('hex').slice(0, 16)}"`;
+  reply.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=300');
+  reply.header('ETag', etag);
+  if (request.headers['if-none-match'] === etag) {
+    return reply.code(304).send();
+  }
+  return reply.type('application/json').send(payload);
 });
 
 // ---------- Address Management ----------
